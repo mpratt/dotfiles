@@ -2,5 +2,5 @@
 # Michael Pratt
 # $HOME/.bash_profile
 if [ -e "$HOME/.bashrc" ]; then
-   . $HOME/.bashrc
+   . "$HOME/.bashrc"
 fi
