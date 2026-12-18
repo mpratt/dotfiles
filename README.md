@@ -1,6 +1,6 @@
 # My Dotfiles
 
-Hello Friend! You know kow this works..
+Hello Friend! You know how this works..
 
 ## Overview
 
@@ -12,10 +12,12 @@ cd ~/.dotfiles
 make setup
 ```
 
-This will symlink the appropriate files in `.dotfiles` to your home directory.
-Everything is configured and tweaked within `~/.dotfiles`.
+This links (or copies) everything listed in `install/manifest` into your home directory.
+Anything already in the way is backed up to `~/dotfiles_backup` first, and running it
+again only touches what changed. Everything is configured and tweaked within `~/.dotfiles`.
 
-The directories are selfexplanatory, bash has bash configuration files, Vim has my vim setup, etc etc.
+The directories are self-explanatory: bash has the bash configuration files, nvim has my
+Neovim setup, etc etc. To add a new file, put it in the repo and add a line to the manifest.
 
 To uninstall you can run:
 
@@ -25,7 +27,15 @@ make uninstall
 ```
 
 There is another script used to configure my arch setup. (Yeah, ARCH BTW..)
+
 ```sh
 cd ~/.dotfiles
 make environment
+```
+
+## Checks
+
+```sh
+make test   # setup/uninstall, bashrc and git helpers, against throwaway homes and repos
+make lint   # shellcheck on every shell script (sudo pacman -S shellcheck)
 ```

@@ -34,5 +34,5 @@ if [ "${#}" -eq 1 ]; then
    LEN=${1}
 fi
 
-PASS=$(openssl rand -base64 ${LEN} | tr -d '=' | tr '/' '_' | tr '+' '.')
-echo ${PASS:0:${LEN}}
+PASS=$(openssl rand -base64 "${LEN}" | tr -d '\n=' | tr '/' '_' | tr '+' '.')
+echo "${PASS:0:${LEN}}"

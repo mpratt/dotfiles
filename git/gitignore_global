@@ -7,5 +7,7 @@ Thumbs.db
 CLAUDE.md
 */.claude/*
 .claude/*
+graphify-out/
+__pycache__/
 # Vim/Emacs backup/tmp files
 *~
