@@ -1,0 +1,28 @@
+# What `make setup` installs and `make uninstall` removes.
+# <link|copy> <path in this repo> <path under $HOME>
+# Copies are for files their app rewrites; uninstall leaves them in place.
+copy thunar/uca.xml              .config/Thunar/uca.xml
+copy xdg/user-dirs.dirs          .config/user-dirs.dirs
+
+link bash/bashrc                 .bashrc
+link bash/bash_profile           .bash_profile
+link bin                         .bin
+
+link git/gitconfig               .gitconfig
+link git/gitignore_global        .gitignore_global
+copy git/gitk                    .gitk
+link git/gitmessage              .gitmessage
+
+link alacritty/alacritty.toml    .config/alacritty/alacritty.toml
+link starship/starship.toml      .config/starship.toml
+link vifm/vifmrc                 .config/vifm/vifmrc
+link tmux                        .config/tmux
+link nvim                        .config/nvim
+link vim                         .vim
+
+link dolphin/jpg-to-png.desktop  .local/share/kio/servicemenus/jpg-to-png.desktop
+link dolphin/png-to-jpg.desktop  .local/share/kio/servicemenus/png-to-jpg.desktop
+link dolphin/media-info.desktop  .local/share/kio/servicemenus/media-info.desktop
+
+link ssh/config.d                .ssh/config.d
+link fonts                       .fonts

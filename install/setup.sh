@@ -1,114 +1,92 @@
 #!/bin/bash
 ##################################################################
-#  This scripts bootstraps all the installation stuff
+#  Installs every entry of install/manifest into $HOME.
+#  Anything already in the way is backed up to ~/dotfiles_backup.
 ##################################################################
-set -e
+set -euo pipefail
 
-backup()
-{
-    local dst=${1}
-    local cdate=$(date +%Y-%m-%d_%H_%M)
+DOTFILES="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BACKUP_DIR="${HOME}/dotfiles_backup/$(date +%Y-%m-%d_%H_%M)"
 
-    echo "Backing up ${dst}"
-    mkdir -p ${HOME}/dotfiles_backup/${cdate}
-
-    if [ -L "${dst}" ]; then
-        echo "Symlink, no need to back it up"
-    else
-        if [ -f "${dst}" ]; then
-            cp -rf "${dst}" "${HOME}/dotfiles_backup/${cdate}/$(basename ${dst} | tr '.' '_')"
-        else
-            cp -rf "${dst}" "${HOME}/dotfiles_backup/${cdate}/$(basename ${dst} | tr '.' '_')"
-        fi
+backup() {
+    local target="${1}"
+    if [ -L "${target}" ]; then
+        return
     fi
+
+    echo "Backing up ${target}"
+    mkdir -p "${BACKUP_DIR}"
+    cp -Rf "${target}" "${BACKUP_DIR}/$(basename "${target}" | tr '.' '_')"
 }
 
-symlink()
-{
-    local src="${HOME}/.dotfiles/${1}"
-    local dst=${2}
-
-    if [ -e "${dst}" ]; then
-        backup "${dst}"
-        rm -rf "${dst}"
+link() {
+    local source="${1}"
+    local target="${2}"
+    if [ "$(readlink "${target}")" = "${source}" ]; then
+        return
     fi
 
-    if [ -e "${src}" ]; then
-        echo "Linking $(basename ${src})"
-        ln -sf ${src} ${dst} || echo "Error Linking ${dst}"
-    else
-        echo "Could not find ${src}"
+    if [ -e "${target}" ] || [ -L "${target}" ]; then
+        backup "${target}"
+        rm -rf "${target}"
     fi
+
+    echo "Linking ${target}"
+    ln -s "${source}" "${target}"
 }
 
-copy_file()
-{
-    local src="${1}"
+copy() {
+    local source="${1}"
     local target="${2}"
     if [ -e "${target}" ]; then
+        if cmp -s "${source}" "${target}"; then
+            return
+        fi
         backup "${target}"
     fi
 
-    cp "${HOME}/.dotfiles/${src}" "${target}"
+    echo "Copying ${target}"
+    cp "${source}" "${target}"
 }
 
-cd "${HOME}/.dotfiles"
-echo "Adding Thunar custom actions"
-mkdir -p "${HOME}/.config/Thunar"
-copy_file "thunar/uca.xml" "${HOME}/.config/Thunar/uca.xml"
+# An Include only applies to the Host block it sits in, so it has to come first.
+include_ssh_config() {
+    local config="${HOME}/.ssh/config"
+    local include="Include ~/.ssh/config.d/*"
+    if [ -e "${config}" ] && grep -qxF "${include}" "${config}"; then
+        return
+    fi
 
-echo "Adding Vifm configuration"
-mkdir -p "${HOME}/.config/vifm"
-symlink "vifm/vifmrc" "${HOME}/.config/vifm/vifmrc"
+    echo "Adding ${include} to ${config}"
+    local previous=""
+    if [ -e "${config}" ]; then
+        previous=$(cat "${config}")
+    fi
+    printf '%s\n\n%s\n' "${include}" "${previous}" > "${config}"
+}
 
-echo "Adding Alacritty configuration"
-mkdir -p "${HOME}/.config/alacritty"
-symlink "alacritty/alacritty.toml" "${HOME}/.config/alacritty/alacritty.toml"
+while read -r mode source target; do
+    source="${DOTFILES}/${source}"
+    target="${HOME}/${target}"
+    if [ ! -e "${source}" ]; then
+        echo "Missing ${source}" >&2
+        exit 1
+    fi
 
-echo "Adding starship configuration"
-symlink "starship/starship.toml" "${HOME}/.config/starship.toml"
+    mkdir -p "$(dirname "${target}")"
+    case "${mode}" in
+        link) link "${source}" "${target}" ;;
+        copy) copy "${source}" "${target}" ;;
+        *)
+            echo "Unknown mode '${mode}' for ${source}" >&2
+            exit 1
+            ;;
+    esac
+done < <(grep -v -E '^\s*(#|$)' "${DOTFILES}/install/manifest")
 
-echo "Adding XDG users dirs configuration"
-copy_file "xdg/user-dirs.dirs" "${HOME}/.config/user-dirs.dirs"
+include_ssh_config
 
-echo "Adding Bash configuration"
-symlink "bash/bashrc" "${HOME}/.bashrc"
-symlink "bash/bash_profile" "${HOME}/.bash_profile"
-
-echo "Adding Git configuration"
-symlink "git/gitconfig" "${HOME}/.gitconfig"
-symlink "git/gitignore_global" "${HOME}/.gitignore_global"
-symlink "git/gitk" "${HOME}/.gitk"
-symlink "git/gitmessage" "${HOME}/.gitmessage"
-
-echo "Adding tmux/vim/nvim configuration"
-mkdir -p "${HOME}/.config/nvim"
-mkdir -p "${HOME}/.config/tmux"
-mkdir -p "${HOME}/.vim"
-
-symlink "tmux" "${HOME}/.config/tmux"
-symlink "nvim" "${HOME}/.config/nvim"
-symlink "vim" "${HOME}/.vim"
-
-echo "Adding home bin dir"
-symlink "bin" "${HOME}/.bin"
-
-echo "Adding Dolphin Actions"
-mkdir -p "${HOME}/.local/share/kservices5/ServiceMenus"
-symlink "dolphin/jpg-to-png.desktop" "${HOME}/.local/share/kservices5/ServiceMenus/jpg-to-png.desktop"
-chmod +x "${HOME}/.local/share/kservices5/ServiceMenus/jpg-to-png.desktop"
-symlink "dolphin/png-to-jpg.desktop" "${HOME}/.local/share/kservices5/ServiceMenus/png-to-jpg.desktop"
-chmod +x "${HOME}/.local/share/kservices5/ServiceMenus/png-to-jpg.desktop"
-symlink "dolphin/media-info.desktop" "${HOME}/.local/share/kservices5/ServiceMenus/media-info.desktop"
-chmod +x "${HOME}/.local/share/kservices5/ServiceMenus/media-info.desktop"
-
-echo "Adding SSH configuration"
-mkdir -p "${HOME}/.ssh"
-symlink "ssh/config.d" "${HOME}/.ssh/config.d"
-if [[ -e "${HOME}/.ssh/config" && -z "$(grep 'Include ~/.ssh/config.d' ${HOME}/.ssh/config)" ]]; then
-    echo -e "\nInclude ~/.ssh/config.d/*" >> "${HOME}/.ssh/config"
+if command -v fc-cache > /dev/null; then
+    echo "Running font cache..."
+    fc-cache -f "${HOME}/.fonts"
 fi
-
-echo "Running font cache..."
-symlink "fonts" "${HOME}/.fonts"
-fc-cache -vf ~/.fonts
