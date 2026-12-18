@@ -27,8 +27,6 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 # THE SOFTWARE.
 ##################################################################
-APPNAME="Tmux Session Selector"
-VERSION="2.0"
 WD="${HOME}/Projects"
 
 ##################################################################
@@ -42,7 +40,7 @@ fi
 # Find all yaml/yml files in tmux-session folders, up to one subfolder deep
 # Structure: /home/projects/*/(_)?tmux-sessions/*.{yaml,yml}
 #        and /home/projects/*/(_)?tmux-sessions/*/*.{yaml,yml}
-cd "${WD}"
+cd "${WD}" || exit
 
 # Build a list of yaml files with their relative paths
 yaml_files=()
@@ -93,10 +91,10 @@ print(root)
 
 if [ -n "$root_dir" ] && [ -d "$root_dir" ]; then
     echo "Running tmux-session with: $yaml_file (root: $root_dir)"
-    cd "$root_dir"
+    cd "$root_dir" || exit
 else
     echo "Running tmux-session with: $yaml_file"
-    cd "$(dirname "$yaml_path")"
+    cd "$(dirname "$yaml_path")" || exit
 fi
 
 tmux-session "$yaml_path"

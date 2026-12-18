@@ -41,7 +41,7 @@ SITES=( "reddit.com"\
 #################################################################
 be_efficient_usage()
 {
-    echo "usage $(basename ${0}) [--enable|--disable|--map] [--add website] [--remove website] [--list] [--no-fap]"
+    echo "usage $(basename "${0}") [--enable|--disable|--map] [--add website] [--remove website] [--list] [--no-fap]"
     exit 0
 }
 
@@ -51,7 +51,7 @@ be_efficient_usage()
 be_efficient_enable()
 {
     local i
-    for i in ${SITES[@]}; do
+    for i in "${SITES[@]}"; do
         be_efficient_add "${i}" "127.0.0.1"
     done
 
@@ -108,15 +108,17 @@ be_efficient_list()
 #################################################################
 be_efficient_nofap()
 {
-    local TMPDIR=$(mktemp -d -t beffff.XXXXXX)
-    wget -q --user-agent="Mozilla / Fetcher" https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/porn/hosts -O ${TMPDIR}/hosts.cache
-    for url in $(cat ${TMPDIR}/hosts.cache | egrep -o '^0(.+)$'); do
+    local TMPDIR
+    TMPDIR=$(mktemp -d -t beffff.XXXXXX)
+    wget -q --user-agent="Mozilla / Fetcher" https://raw.githubusercontent.com/StevenBlack/hosts/master/alternates/porn/hosts -O "${TMPDIR}/hosts.cache"
+    # shellcheck disable=SC2013 # splitting is intended: each "0.0.0.0 domain" line yields two words
+    for url in $(cat "${TMPDIR}/hosts.cache" | grep -E -o '^0(.+)$'); do
         if [[ "${url}" != "0.0.0.0" ]]; then
             be_efficient_add "${url}" "127.0.0.1"
         fi
     done
 
-    rm -rf ${TMPDIR}
+    rm -rf "${TMPDIR}"
 }
 
 #################################################################
@@ -124,7 +126,6 @@ be_efficient_nofap()
 #################################################################
 if [ "$#" -eq "0" ]; then
     be_efficient_usage
-    exit 0
 fi
 
 if [ ! -w "${HOSTFILE}" ]; then
@@ -143,12 +144,12 @@ while [ -n "${1}" ]; do
 
         --map)
             TMPDIR=$(mktemp -d -t beffff.XXXXXX)
-            dialog --inputbox "Enter website url (Example: reddit.com - No WWW):" 8 40 2> ${TMPDIR}/website
-            dialog --inputbox "Enter the mapped ip:" 8 40 2> ${TMPDIR}/ip
-            [ "$(stat -c%s ${TMPDIR}/website)" -eq 0 ] && echo "No Website Given" && exit 1 || web="$(cat ${TMPDIR}/website)"
-            [ "$(stat -c%s ${TMPDIR}/ip)" -eq 0 ] && ip="127.0.0.1" || ip="$(cat ${TMPDIR}/ip)"
+            dialog --inputbox "Enter website url (Example: reddit.com - No WWW):" 8 40 2> "${TMPDIR}/website"
+            dialog --inputbox "Enter the mapped ip:" 8 40 2> "${TMPDIR}/ip"
+            [ "$(stat -c%s "${TMPDIR}/website")" -eq 0 ] && echo "No Website Given" && exit 1 || web="$(cat "${TMPDIR}/website")"
+            [ "$(stat -c%s "${TMPDIR}/ip")" -eq 0 ] && ip="127.0.0.1" || ip="$(cat "${TMPDIR}/ip")"
             be_efficient_add "${web}" "${ip}"
-            rm -rf ${TMPDIR}
+            rm -rf "${TMPDIR}"
             ;;
 
         --no-fap)

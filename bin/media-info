@@ -32,7 +32,7 @@ gui=0
 f=""
 
 usage() {
-    echo "$(basename ${0}) -f <file> [-g]"
+    echo "$(basename "${0}") -f <file> [-g]"
     echo "  -f   input filename"
     echo "  -g   show results in zenity gui"
     echo ""
@@ -69,7 +69,7 @@ if [ "${gui}" -eq 1 ]; then
     WIDTH=600
     HEIGHT=350
     TITLE="Media Info for: $(basename "${f}")"
-    echo -e "${OUTPUT}" | zenity --width=${WIDTH} --height=${HEIGHT} --text-info --title "${TITLE}"
+    printf '%b\n' "${OUTPUT}" | zenity --width=${WIDTH} --height=${HEIGHT} --text-info --title "${TITLE}"
 else
-    echo -e "${OUTPUT}"
+    printf '%b\n' "${OUTPUT}"
 fi

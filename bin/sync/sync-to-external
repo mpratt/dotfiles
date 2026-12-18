@@ -20,8 +20,6 @@ SYSTEM_FOLDERS=( '/etc' )
 # Constants
 DATE=$(date +%Y-%m-%d)
 YEAR=$(date +%Y)
-MONTH=$(date +%m)
-HOURMINUTE=$(date +%H_%M_%S)
 FOLDERS=()
 ONOROFF="off"
 ARCHIVEDIR="${HOME}/Archive/${YEAR}"
@@ -29,7 +27,7 @@ ARCHIVEDIR="${HOME}/Archive/${YEAR}"
 [ ! -e "${HOME}/tmp" ] && mkdir -p "${HOME}/tmp"
 [ ! -e "${ARCHIVEDIR}" ] && mkdir -p "${ARCHIVEDIR}"
 TMPDIR=$(mktemp -d --tmpdir="${HOME}/tmp" -t ${APPNAME}.XXXXXX)
-trap "rm -rf ${TMPDIR} && exit" 0 1 2 9 15
+trap 'rm -rf ${TMPDIR} && exit' 0 1 2 15
 
 ##################################################################
 # Log actions
@@ -72,7 +70,6 @@ function backup_sync_archive() {
 # Backup System Folders
 ##################################################################
 function backup_system_folders() {
-    local tarfile=""
     for folder in "${SYSTEM_FOLDERS[@]}"; do
         echo "** Backing up ${folder} to ${ARCHIVEDIR}"
         backup_log "** Backing up ${folder}"
@@ -125,7 +122,7 @@ while [ -n "$1" ]; do
         -f|--folder) shift; FOLDERS+=( "${1}" ); shift ;;
         --not-mount-point) shift; MOUNTPOINT="0"; shift ;;
         --select-yes) shift; ONOROFF="on"; shift ;;
-        --ignore-hidden) shift; SHOWHIDDEN="0"; shift ;;
+        --ignore-hidden) shift; shift ;;
         -h|--help) backup_usage; exit 0 ;;
         -o|--output-dir)
             shift
@@ -160,13 +157,13 @@ if [[ "${#FOLDERS[@]}" -gt 0 ]]; then
 fi
 
 echo "Showing dialog options"
+# shellcheck disable=SC2129 # one append per dialog item
 printf "\"%s\" \"%s\" ${ONOROFF} \\ \n" "1" "Backup Home Folders" >> $TMPDIR/folder_list
 printf "\"%s\" \"%s\" ${ONOROFF} \\ \n" "2" "Backup Home Config" >> $TMPDIR/folder_list
 printf "\"%s\" \"%s\" ${ONOROFF} \\ \n" "3" "Backup System Folders" >> $TMPDIR/folder_list
 cat ${TMPDIR}/folder_list | uniq | sort | xargs ${DIALOG} --clear --title "${APPNAME} ${VERSION}" --backtitle "${APPNAME} ${VERSION}" --item-help --separate-output --checklist "Choose the folders/files" 15 70 10 2> ${TMPDIR}/tmp_selection
 rm -rf ${TMPDIR}/folder_list
 
-TIMER_START=$(date +%s)
 if [ "$(stat -c%s ${TMPDIR}/tmp_selection)" -eq 0 ]; then
     ${DIALOG} --clear --title "${APPNAME} ${VERSION}" --backtitle "${APPNAME} ${VERSION}" --msgbox "No folders selected" 15 110
     exit 1
@@ -179,6 +176,7 @@ backup_log "Resetting Outputdir to ${OUTPUTDIR}"
 
 TSTART=$(date +%s)
 backup_log "** Backing up Folders"
+# shellcheck disable=SC2013 # selections are single-word tags, one per line
 for fo in $(cat ${TMPDIR}/tmp_selection); do
     if [[ ${fo} == 1 ]]; then
         backup_home_folders

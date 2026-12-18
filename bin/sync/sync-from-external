@@ -5,7 +5,7 @@
 #  Url: http://michael-pratt.com
 ##################################################################
 #set -e
-APPNAME=$(basename ${0})
+APPNAME=$(basename "${0}")
 VERSION="0.1"
 EXTERNALDRIVE="/mnt/storage"
 SUPPORTEDFOLDERS=( 'Audio' 'Documents' 'Pictures' 'Downloads' 'Projects' 'Videos' 'Public' 'Games' )
@@ -22,7 +22,7 @@ external_usage() {
     echo "Requirements: rsync"
     echo "Author: Michael Pratt <pratt@hablarmierda.net>"
     echo ""
-    echo "Usage: $(basename $0) [OPTIONS]"
+    echo "Usage: $(basename "$0") [OPTIONS]"
     echo "    -f | --folder      Name folder you want to copy"
     echo "    -a | --all         Sync all supported folders"
     echo ""
@@ -37,8 +37,8 @@ function external_sync() {
     local bkdir="${HOME}/__Backup/${1}"
     local extraflags=""
 
-    [ ! -d "${bkdir}" ] && mkdir -p ${bkdir}
-    [ ! -d "${folder}" ] && mkdir -p ${folder}
+    [ ! -d "${bkdir}" ] && mkdir -p "${bkdir}"
+    [ ! -d "${folder}" ] && mkdir -p "${folder}"
     [ ! -e "${srcfolder}" ] && echo "Error: ${srcfolder} doesnt exist" && exit 1
 
     case ${1} in
@@ -49,7 +49,8 @@ function external_sync() {
         *) echo "${folder} is not supported" && exit 1 ;;
     esac
 
-    rsync -artz ${extraflags} --progress --backup --backup-dir=${bkdir} "${srcfolder}/" "${folder}/"
+    # shellcheck disable=SC2086 # extraflags holds several rsync flags and must split
+    rsync -artz ${extraflags} --progress --backup --backup-dir="${bkdir}" "${srcfolder}/" "${folder}/"
 }
 
 ##################################################################
@@ -58,7 +59,7 @@ function external_sync() {
 while [ -n "$1" ]; do
     case ${1} in
         -f|--folder) shift; FOLDERS+=( "${1}" ); shift ;;
-        -a|--all) shift; FOLDERS=${SUPPORTEDFOLDERS[@]} ;;
+        -a|--all) shift; FOLDERS=( "${SUPPORTEDFOLDERS[@]}" ) ;;
         -h|--help) external_usage; exit 0 ;;
     esac
 done
@@ -73,7 +74,7 @@ if [ "${#FOLDERS[@]}" -eq "0" ]; then
     exit 0
 fi
 
-for folder in ${FOLDERS[@]}; do
+for folder in "${FOLDERS[@]}"; do
     echo "Syncing ${folder}"
-    external_sync ${folder}
+    external_sync "${folder}"
 done

@@ -11,7 +11,7 @@ fi
 # Install Yay
 if ! [ -e "/usr/bin/yay" ]; then
     git clone https://aur.archlinux.org/yay.git ~/yay-tmp
-    cd ~/yay-tmp
+    cd ~/yay-tmp || exit
     makepkg -si
 fi
 
@@ -21,6 +21,6 @@ yay -S archlinux-keyring
 LIST=$(grep -v '^$\|^\s*\#' "${HOME}/.dotfiles/env/arch_packages.list")
 for pkg in ${LIST}; do
     echo "Installing: ${pkg}"
-    yay -S  --noconfirm --needed ${pkg}
+    yay -S  --noconfirm --needed "${pkg}"
     echo ""
 done

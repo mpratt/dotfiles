@@ -28,10 +28,10 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 # THE SOFTWARE.
 ##################################################################
-[ "${#}" -lt "2" ] && echo "$(basename $0) <file.pdf> <file.mp3> <lang>" && exit 0
+[ "${#}" -lt "2" ] && echo "$(basename "$0") <file.pdf> <file.mp3> <lang>" && exit 0
 [ -z "${3}" ] && LG="english" || LG=${3}
-pdftotext  -enc 'UTF-8' ${1} /tmp/pdftotext.txt
-espeak -p 60 -f /tmp/pdftotext.txt -g 20 -w /tmp/texttowav.wav -v ${LG}
-lame --preset standard /tmp/texttowav.wav -o ${2/.mp3/}.mp3
+pdftotext  -enc 'UTF-8' "${1}" /tmp/pdftotext.txt
+espeak -p 60 -f /tmp/pdftotext.txt -g 20 -w /tmp/texttowav.wav -v "${LG}"
+lame --preset standard /tmp/texttowav.wav -o "${2/.mp3/}.mp3"
 rm -rfv /tmp/texttowav.wav /tmp/pdftotext.txt
 echo "Done!"

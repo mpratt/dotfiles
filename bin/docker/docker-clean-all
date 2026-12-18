@@ -28,5 +28,7 @@
 # THE SOFTWARE.
 ##################################################################
 # set -e
+# shellcheck disable=SC2046 # one argument per container id
 docker rm $(docker ps -qa)
+# shellcheck disable=SC2046 # one argument per image id
 docker rmi $(docker images -q)
