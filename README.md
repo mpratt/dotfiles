@@ -33,6 +33,19 @@ cd ~/.dotfiles
 make environment
 ```
 
+It asks whether to install `env/arch_packages.essential.list` (what I actually use) or
+`env/arch_packages.list` (everything I had explicitly installed), then installs the npm,
+yarn, uv, gem and installer-script tools in `env/tools.list`.
+
+Both short lists are generated from real usage on the current machine: when each program
+last ran, the bash history and KDE's activity log.
+
+```sh
+package-usage essential > env/arch_packages.essential.list
+package-usage tools > env/tools.list
+package-usage report   # every package and tool, with its verdict and why
+```
+
 ## Checks
 
 ```sh
