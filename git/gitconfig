@@ -39,9 +39,8 @@
     # Unstage any files that have been added to the staging area
     unstage = reset HEAD
 
-    # Delete any branches that have been merged into master
-    #delete-merged-branches = "git branch -d `git branch --merged | grep -v '^*' | tr -d '\n'`"
-    delete-merged-branches = "!git co master && git branch --merged | grep -v '\\*' | xargs -n 1 git branch -d"
+    # Delete local branches merged into origin's default branch (master when origin has none)
+    delete-merged-branches = "!f() { base=$(git symbolic-ref --short refs/remotes/origin/HEAD 2> /dev/null); base=${base#origin/}; base=${base:-master}; git branch --merged \"$base\" | grep -vE '^[*+]' | grep -vxF \"  $base\" | xargs -r -n 1 git branch -d; }; f"
 
     #show alias
     show-alias = "config --get-regexp alias"
