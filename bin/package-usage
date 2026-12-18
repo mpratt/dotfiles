@@ -1,0 +1,556 @@
+#!/usr/bin/env python3
+"""Measures which packages and tools this machine actually uses, to keep the lists in env/ short.
+
+Usage evidence: a program's last access time after it was installed (relatime keeps it to the day),
+commands in the bash history and apps in KDE's activity log. Enabled services, loaded kernel modules,
+printer backends and the CPU's microcode count as use too.
+
+  package-usage essential > env/arch_packages.essential.list
+  package-usage tools > env/tools.list
+  package-usage report
+"""
+import argparse
+import collections
+import dataclasses
+import datetime
+import glob
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+
+DAY = 86400
+SECTIONS = ("System", "Hardware", "Desktop", "Fonts", "Command line", "Apps", "Plugins")
+SYSTEM = re.compile(
+    r"^(base|base-devel|linux(-zen|-lts|-hardened)?(-headers)?|linux-firmware.*|grub|efibootmgr|os-prober"
+    r"|mkinitcpio|man-db|man-pages|sudo|networkmanager.*|bluez.*|pipewire.*|wireplumber|xorg-server|xorg-xwayland)$"
+)
+HISTORY_PREFIXES = {"sudo", "env", "time", "nohup", "exec", "watch", "doas"}
+INSTALLERS = {"claude": "https://claude.ai/install.sh"}
+TOOL_MANAGERS = ("installer", "uv", "npm", "yarn", "gem")
+MANAGER_COMMANDS = {"uv": "uv", "npm": "npm", "yarn": "yarn", "gem": "gem"}
+
+
+@dataclasses.dataclass
+class Package:
+    name: str
+    groups: list
+    required_by: list
+    optional_for: list
+    installed_at: float
+    programs: int
+    desktop_files: int
+    fonts: bool
+    last_used: float | None
+    evidence: str
+    hardware: str
+    service: str
+
+
+@dataclasses.dataclass
+class Session:
+    package: str
+    groups: list
+    last_used: float | None
+
+
+@dataclasses.dataclass
+class Tool:
+    manager: str
+    name: str
+    installed_at: float
+    last_used: float | None
+    evidence: str = ""
+    url: str = ""
+    local: bool = False
+    dependencies: list = dataclasses.field(default_factory=list)
+
+
+@dataclasses.dataclass
+class Plan:
+    sections: dict
+    unknown: list
+    verdicts: dict
+
+    def kept(self):
+        return {name for names in self.sections.values() for name in names}
+
+
+@dataclasses.dataclass
+class ToolPlan:
+    kept: list
+    unknown: list
+    local: list
+    verdicts: dict
+    managers: set
+
+
+# Parsing
+
+
+def parse_package_info(text):
+    """Turns `pacman -Qi` output (LC_ALL=C) into {name: {field: value}}, with list fields split."""
+    packages = {}
+    for block in text.split("\n\n"):
+        fields, key = {}, None
+        for line in block.splitlines():
+            match = re.match(r"^(\S[^:]*?)\s*:\s?(.*)$", line)
+            if match:
+                key, value = match.groups()
+                fields[key] = value
+            elif key:
+                fields[key] += " " + line.strip()
+        if "Name" not in fields:
+            continue
+        for key in ("Groups", "Required By", "Optional For"):
+            value = fields.get(key, "None")
+            fields[key] = [] if value == "None" else value.split()
+        fields["Install Date"] = datetime.datetime.strptime(fields["Install Date"], "%a %b %d %H:%M:%S %Y").timestamp()
+        packages[fields["Name"]] = fields
+    return packages
+
+
+def parse_bash_history(lines):
+    """Returns {command: newest timestamp} from a history file written with HISTTIMEFORMAT."""
+    last_used, timestamp = {}, 0
+    for line in lines:
+        if re.match(r"^#\d+$", line.strip()):
+            timestamp = int(line.strip()[1:])
+            continue
+        for segment in re.split(r"\|\||&&|[|;]|\$\(", line):
+            words = segment.split()
+            while words and (words[0] in HISTORY_PREFIXES or "=" in words[0]):
+                words = words[1:]
+            if words:
+                command = os.path.basename(words[0])
+                last_used[command] = max(last_used.get(command, 0), timestamp)
+    return last_used
+
+
+def parse_dkms_modules(text):
+    return {name.replace("-", "_") for name in re.findall(r"BUILT_MODULE_NAME(?:\[\d+\])?=[\"']?([\w-]+)", text)}
+
+
+def parse_gem_wrapper(text):
+    match = re.search(r"Gem\.(?:bin_path|activate_bin_path)\(['\"]([^'\"]+)['\"]", text)
+    return match.group(1) if match else None
+
+
+def is_local_uv_receipt(text):
+    requirements = re.search(r"^requirements\s*=\s*\[(.*?)\]\s*$", text, re.MULTILINE | re.DOTALL)
+    return bool(requirements) and re.search(r"(?<![\w-])(directory|path|editable)\s*=", requirements.group(1)) is not None
+
+
+def parse_gemspec_dependencies(text):
+    return re.findall(r"add_(?:runtime_)?dependency\(%q<([^>]+)>", text)
+
+
+# Deciding
+
+
+def usage_verdict(last_used, installed_at, now, days):
+    window = now - days * DAY
+    if last_used and last_used >= window:
+        return "used"
+    if last_used or installed_at < window:
+        return "unused"
+    return "unknown"
+
+
+def days_ago(timestamp, now):
+    return int((now - timestamp) / DAY)
+
+
+def classify(package, now, days, explicit):
+    """Returns (verdict, section or None, reason) for one explicitly installed package."""
+    if package.name.endswith("-headers") and package.name.removesuffix("-headers") not in explicit:
+        return "leftover", None, "headers for a kernel that is not installed"
+    if package.hardware:
+        return "hardware", "Hardware", package.hardware
+    if package.service:
+        return "service", "System", f"{package.service} is enabled"
+    if SYSTEM.match(package.name):
+        return "system", "System", "boots or runs the machine"
+    if package.fonts:
+        return "font", "Fonts", "fonts are not measured"
+    if package.programs or package.desktop_files:
+        verdict = usage_verdict(package.last_used, package.installed_at, now, days)
+        if verdict == "used":
+            section = "Apps" if package.desktop_files else "Command line"
+            return "used", section, f"{package.evidence} {days_ago(package.last_used, now)} days ago"
+        if package.required_by:
+            return "dependency", None, f"unused, and {package.required_by[0]} needs it"
+        if verdict == "unused":
+            last = f"last {package.evidence} {days_ago(package.last_used, now)} days ago" if package.last_used else "never used"
+            return "unused", None, last
+        return "unknown", None, f"not used since its upgrade {days_ago(package.installed_at, now)} days ago"
+    if package.required_by:
+        return "dependency", None, f"{package.required_by[0]} needs it"
+    return "leftover", None, "no programs, and nothing needs it"
+
+
+def plan(packages, sessions, resolver, suggestions, required, days, now):
+    sections = {section: set() for section in SECTIONS}
+    verdicts, unknown, plugins = {}, [], []
+    explicit = {package.name for package in packages}
+
+    for package in packages:
+        verdict, section, reason = classify(package, now, days, explicit)
+        verdicts[package.name] = (verdict, reason)
+        if section:
+            sections[section].add(package.name)
+        elif verdict == "unknown":
+            unknown.append(package.name)
+        elif verdict == "leftover" and package.optional_for:
+            plugins.append(package)
+
+    for session in sessions:
+        if usage_verdict(session.last_used, now, now, days) != "used":
+            continue
+        entries = [resolver.meta_package(group) or group for group in session.groups] or [session.package]
+        for entry in entries:
+            for names in sections.values():
+                names.discard(entry)
+            sections["Desktop"].add(entry)
+            verdicts[entry] = ("desktop", f"{session.package} session used {days_ago(session.last_used, now)} days ago")
+
+    for name in suggestions:
+        sections["Hardware"].add(name)
+        verdicts[name] = ("suggested", "matches this hardware but is not installed")
+    for name in required:
+        if not any(name in names for names in sections.values()):
+            sections["Command line"].add(name)
+            verdicts[name] = ("manager", "installs tools in env/tools.list")
+
+    kept = {name for names in sections.values() for name in names}
+    for package in plugins:
+        hosts = [host for host in package.optional_for if host in kept]
+        if hosts:
+            sections["Plugins"].add(package.name)
+            verdicts[package.name] = ("plugin", f"optional for {hosts[0]}")
+            kept.add(package.name)
+
+    dependencies = {name: resolver.dependencies(name) for name in kept}
+    for name in kept:
+        covering = sorted(o for o in kept if o != name and name in dependencies[o] and o not in dependencies[name])
+        if covering:
+            verdicts[name] = ("covered", f"{covering[0]} installs it")
+    for names in sections.values():
+        names.difference_update(n for n in list(names) if verdicts[n][0] == "covered")
+
+    return Plan({section: sorted(names) for section, names in sections.items()}, sorted(unknown), verdicts)
+
+
+def plan_tools(tools, days, now):
+    kept, unknown, local, verdicts = [], [], [], {}
+    for tool in tools:
+        verdict = usage_verdict(tool.last_used, tool.installed_at, now, days)
+        if tool.local and verdict != "unused":
+            verdict = "local"
+            local.append(tool)
+        elif verdict == "used":
+            kept.append(tool)
+        elif verdict == "unknown":
+            unknown.append(tool)
+        reason = f"{tool.evidence} {days_ago(tool.last_used, now)} days ago" if tool.last_used else "no use seen"
+        verdicts[f"{tool.manager} {tool.name}"] = (verdict, reason)
+    installed_by = {(tool.manager, dependency): tool.name for tool in kept for dependency in tool.dependencies}
+    for tool in [t for t in kept if (t.manager, t.name) in installed_by]:
+        kept.remove(tool)
+        verdicts[f"{tool.manager} {tool.name}"] = ("covered", f"{installed_by[(tool.manager, tool.name)]} installs it")
+    managers = {tool.manager for tool in kept if tool.manager in MANAGER_COMMANDS}
+    return ToolPlan(kept, unknown, local, verdicts, managers)
+
+
+# Rendering
+
+
+def render_list(result, days, today):
+    lines = [
+        f"# Generated by package-usage on {today}: programs used in the last {days} days,",
+        "# plus what boots the machine, drives its hardware and runs the desktop.",
+        "# Packages another entry already installs are left out.",
+        "",
+    ]
+    for section in SECTIONS:
+        if result.sections[section]:
+            lines += [f"# {section}", *result.sections[section], ""]
+    if result.unknown:
+        count = len(result.unknown)
+        lines += [
+            f"# Left out: {count} package{'s' if count != 1 else ''} with unknown use, not used since an upgrade less than",
+            f"# {days} days ago. See them with: package-usage report | grep unknown",
+            "",
+        ]
+    return "\n".join(lines)
+
+
+def tool_line(tool):
+    return " ".join(part for part in (tool.manager, tool.name, tool.url) if part)
+
+
+def render_tools(result, days, today):
+    lines = [
+        f"# Generated by package-usage on {today}: tools installed outside pacman and used in the last {days} days.",
+        "# <manager> <name> [install script]. npm installs globally with sudo.",
+        "",
+    ]
+    for manager in TOOL_MANAGERS:
+        tools = sorted((t for t in result.kept if t.manager == manager), key=lambda t: t.name)
+        if tools:
+            lines += [f"# {manager}", *[tool_line(t) for t in tools], ""]
+    if result.local:
+        lines += ["# Installed from a local folder, so they can't be reinstalled from here.", *[f"# {tool_line(t)}" for t in result.local], ""]
+    if result.unknown:
+        lines += [
+            f"# Not used since they were installed, less than {days} days ago, so their use is unknown.",
+            *[f"# {tool_line(t)}" for t in result.unknown],
+            "",
+        ]
+    return "\n".join(lines)
+
+
+def render_report(verdicts):
+    order = ["hardware", "service", "system", "desktop", "suggested", "manager", "font", "used", "plugin",
+             "local", "covered", "unknown", "dependency", "unused", "leftover"]
+    rows = sorted(verdicts.items(), key=lambda item: (order.index(item[1][0]), item[0]))
+    width = max((len(name) for name in verdicts), default=0)
+    return "\n".join(f"{name:<{width}}  {verdict:<10}  {reason}" for name, (verdict, reason) in rows) + "\n"
+
+
+# Collecting from this machine
+
+
+def run(*command):
+    environment = {**os.environ, "LC_ALL": "C"}
+    return subprocess.run(command, capture_output=True, text=True, env=environment).stdout
+
+
+def last_access(paths):
+    """Newest access time among paths that were read after they were written."""
+    newest = None
+    for path in paths:
+        try:
+            status = os.stat(path)
+        except OSError:
+            continue
+        if status.st_atime > status.st_ctime + 1:
+            newest = max(newest or 0, status.st_atime)
+    return newest
+
+
+class PacmanResolver:
+    def __init__(self, installed):
+        self.installed = installed
+        self.cache = {}
+
+    def dependencies(self, name):
+        if name not in self.cache:
+            roots = run("pacman", "-Sgq", name).split() or [name]
+            tree = set(roots)
+            for root in roots:
+                local = ["pactree", "-u", "-l", root] if root in self.installed else ["pactree", "-s", "-u", "-l", root]
+                tree.update(run(*local).split())
+            tree.discard(name)
+            self.cache[name] = tree
+        return self.cache[name]
+
+    def meta_package(self, group):
+        candidate = f"{group}-meta"
+        return candidate if run("pacman", "-Si", candidate) else None
+
+
+class Evidence:
+    """Usage evidence shared by packages and tools: bash history and KDE's activity log."""
+
+    def __init__(self):
+        history = os.environ.get("HISTFILE", os.path.expanduser("~/.bash_history"))
+        with open(history, errors="replace") if os.path.exists(history) else open(os.devnull) as handle:
+            self.history = parse_bash_history(handle)
+        self.kde = {}
+        database = os.path.expanduser("~/.local/share/kactivitymanagerd/resources/database")
+        if os.path.exists(database):
+            connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+            try:
+                query = "select initiatingAgent, targettedResource, max(start) from ResourceEvent group by 1, 2"
+                for agent, resource, start in connection.execute(query):
+                    for name in (agent, resource.removeprefix("applications:")):
+                        name = name.removesuffix(".desktop")
+                        self.kde[name] = max(self.kde.get(name, 0), start)
+            finally:
+                connection.close()
+
+    def newest(self, accessed, commands, apps=()):
+        """Returns (timestamp, label) of the newest evidence."""
+        candidates = [(accessed or 0, "ran"), (max([self.history.get(c, 0) for c in commands] or [0]), "typed")]
+        candidates.append((max([self.kde.get(a, 0) for a in apps] or [0]), "opened"))
+        timestamp, label = max(candidates)
+        return (timestamp, label) if timestamp else (None, "")
+
+
+def collect_packages(evidence):
+    info = parse_package_info(run("pacman", "-Qi"))
+    explicit = set(run("pacman", "-Qeq").split())
+    files = collections.defaultdict(lambda: collections.defaultdict(list))
+    patterns = {
+        "program": r"^/usr/bin/[^/]+$",
+        "desktop": r"^/usr/share/applications/[^/]+\.desktop$",
+        "session": r"^/usr/share/(xsessions|wayland-sessions)/[^/]+\.desktop$",
+        "font": r"^/usr/share/fonts/.+\.(ttf|otf|ttc|pcf|pcf\.gz|woff2?)$",
+        "unit": r"^/usr/lib/systemd/(system|user)/[^/]+\.(service|socket|timer|path)$",
+        "backend": r"^/usr/lib/cups/backend/[^/]+$",
+        "dkms": r"^/usr/src/[^/]+/dkms\.conf$",
+    }
+    for line in run("pacman", "-Ql").splitlines():
+        name, _, path = line.partition(" ")
+        for kind, pattern in patterns.items():
+            if re.match(pattern, path):
+                files[name][kind].append(path)
+
+    enabled = set()
+    for scope in ([], ["--user"]):
+        enabled.update(line.split()[0] for line in run("systemctl", *scope, "list-unit-files", "--state=enabled", "--no-legend").splitlines() if line)
+    modules = set(os.listdir("/sys/module")) if os.path.isdir("/sys/module") else set()
+    schemes = set(re.findall(r"^device for [^:]+: ([\w-]+):", run("lpstat", "-v"), re.MULTILINE))
+    vendor = re.search(r"vendor_id\s*:\s*(\w+)", open("/proc/cpuinfo").read() if os.path.exists("/proc/cpuinfo") else "")
+    microcode = {"AuthenticAMD": "amd-ucode", "GenuineIntel": "intel-ucode"}.get(vendor.group(1) if vendor else "")
+
+    def hardware_reason(name):
+        if name == microcode:
+            return "microcode for this CPU"
+        for config in files[name]["dkms"]:
+            loaded = sorted(parse_dkms_modules(open(config).read()) & modules)
+            if loaded:
+                return f"kernel module {loaded[0]} is loaded"
+        backends = sorted(schemes & {os.path.basename(p) for p in files[name]["backend"]})
+        return f"printer uses the {backends[0]} backend" if backends else ""
+
+    def last_use(name):
+        programs = files[name]["program"]
+        apps = [os.path.basename(p).removesuffix(".desktop") for p in files[name]["desktop"]]
+        return evidence.newest(last_access(programs), [os.path.basename(p) for p in programs] + [name], apps + [name])
+
+    packages = []
+    for name in sorted(explicit):
+        last_used, label = last_use(name)
+        units = sorted(os.path.basename(u) for u in files[name]["unit"] if os.path.basename(u) in enabled)
+        packages.append(Package(
+            name=name,
+            groups=info[name]["Groups"],
+            required_by=info[name]["Required By"],
+            optional_for=info[name]["Optional For"],
+            installed_at=info[name]["Install Date"],
+            programs=len(files[name]["program"]),
+            desktop_files=len(files[name]["desktop"]),
+            fonts=bool(files[name]["font"]),
+            last_used=last_used,
+            evidence=label,
+            hardware=hardware_reason(name),
+            service=units[0] if units else "",
+        ))
+    sessions = [Session(name, info[name]["Groups"], last_use(name)[0]) for name in files if files[name]["session"]]
+    suggestions = [microcode] if microcode and microcode not in info else []
+    return packages, sessions, suggestions, set(info)
+
+
+def node_tool(manager, name, directory, evidence):
+    manifest = os.path.join(directory, "package.json")
+    try:
+        with open(manifest) as handle:
+            binaries = json.load(handle).get("bin", {})
+    except (OSError, ValueError):
+        return None
+    if isinstance(binaries, str):
+        binaries = {name.split("/")[-1]: binaries}
+    paths = [os.path.join(directory, path) for path in binaries.values()]
+    last_used, label = evidence.newest(last_access(paths), list(binaries))
+    return Tool(manager, name, os.stat(manifest).st_ctime, last_used, label)
+
+
+def collect_tools(evidence):
+    tools = []
+    for name, url in INSTALLERS.items():
+        versions = glob.glob(os.path.expanduser(f"~/.local/share/{name}/versions/*"))
+        if versions:
+            newest = max(versions, key=os.path.getctime)
+            last_used, label = evidence.newest(last_access([newest]), [name])
+            tools.append(Tool("installer", name, os.stat(newest).st_ctime, last_used, label, url=url))
+
+    current = None
+    for line in run("uv", "tool", "list", "--show-paths").splitlines():
+        match = re.match(r"^(\S+) v\S+ \((.+)\)$", line)
+        if match:
+            name, directory = match.groups()
+            receipt = os.path.join(directory, "uv-receipt.toml")
+            local = os.path.exists(receipt) and is_local_uv_receipt(open(receipt).read())
+            current = Tool("uv", name, os.stat(directory).st_ctime, None, local=local)
+            tools.append(current)
+        elif current and (command := re.match(r"^- (\S+) \((.+)\)$", line)):
+            last_used, label = evidence.newest(last_access([command.group(2)]), [command.group(1)])
+            if last_used and (not current.last_used or last_used > current.last_used):
+                current.last_used, current.evidence = last_used, label
+
+    npm_root = run("npm", "root", "-g").strip()
+    npm_packages = json.loads(run("npm", "ls", "-g", "--depth=0", "--json") or "{}").get("dependencies", {})
+    for name in npm_packages:
+        directory = os.path.join(npm_root, name)
+        if not run("pacman", "-Qoq", directory).strip():
+            tools.append(node_tool("npm", name, directory, evidence))
+
+    yarn_global = os.path.expanduser("~/.config/yarn/global")
+    if os.path.exists(f"{yarn_global}/package.json"):
+        for name in json.load(open(f"{yarn_global}/package.json")).get("dependencies", {}):
+            tools.append(node_tool("yarn", name, f"{yarn_global}/node_modules/{name}", evidence))
+
+    gem_folders = sorted(glob.glob(os.path.expanduser("~/.local/share/gem/ruby/*/bin")))
+    gems = collections.defaultdict(list)
+    for wrapper in glob.glob(f"{gem_folders[-1]}/*") if gem_folders else []:
+        gem = parse_gem_wrapper(open(wrapper, errors="replace").read())
+        if gem:
+            gems[gem].append(wrapper)
+    for gem, wrappers in gems.items():
+        last_used, label = evidence.newest(last_access(wrappers), [os.path.basename(w) for w in wrappers])
+        specifications = sorted(glob.glob(f"{os.path.dirname(gem_folders[-1])}/specifications/{gem}-[0-9]*.gemspec"))
+        dependencies = parse_gemspec_dependencies(open(specifications[-1]).read()) if specifications else []
+        installed_at = min(os.stat(w).st_ctime for w in wrappers)
+        tools.append(Tool("gem", gem, installed_at, last_used, label, dependencies=dependencies))
+
+    return [tool for tool in tools if tool]
+
+
+def manager_packages(managers):
+    owners = []
+    for manager in sorted(managers):
+        path = run("which", MANAGER_COMMANDS[manager]).strip()
+        owner = run("pacman", "-Qoq", path).strip() if path else ""
+        if owner:
+            owners.append(owner)
+    return owners
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("command", choices=("essential", "tools", "report"))
+    parser.add_argument("--days", type=int, default=180, help="how recent a use must be to count (default 180)")
+    arguments = parser.parse_args()
+    now = datetime.datetime.now().timestamp()
+    today = datetime.date.today().isoformat()
+
+    evidence = Evidence()
+    tools = plan_tools(collect_tools(evidence), arguments.days, now)
+    if arguments.command == "tools":
+        sys.stdout.write(render_tools(tools, arguments.days, today))
+        return
+
+    packages, sessions, suggestions, installed = collect_packages(evidence)
+    result = plan(packages, sessions, PacmanResolver(installed), suggestions, manager_packages(tools.managers), arguments.days, now)
+    if arguments.command == "essential":
+        sys.stdout.write(render_list(result, arguments.days, today))
+    else:
+        sys.stdout.write(render_report({**result.verdicts, **tools.verdicts}))
+
+
+if __name__ == "__main__":
+    main()
