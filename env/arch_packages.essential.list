@@ -8,9 +8,12 @@ base-devel
 bluez-utils
 docker
 efibootmgr
+fwupd
 grub
+iwd
 linux
 linux-firmware
+linux-headers
 linux-zen
 linux-zen-headers
 man-db
@@ -18,7 +21,14 @@ man-pages
 networkmanager-l2tp
 networkmanager-openvpn
 os-prober
+pipewire-alsa
+pipewire-pulse
+reflector
 samba
+ufw
+wireless_tools
+wpa_supplicant
+zram-generator
 
 # Hardware
 amd-ucode
@@ -28,6 +38,7 @@ nvidia-open-dkms
 
 # Desktop
 plasma-meta
+sddm
 xfce4
 
 # Fonts
@@ -48,6 +59,9 @@ xorg-fonts-75dpi
 
 # Command line
 aws-cli
+bash-completion
+bat
+btop
 composer
 cronie
 dialog
@@ -55,12 +69,19 @@ direnv
 docker-compose
 ex-vi-compat
 exfat-utils
+eza
+fd
 fortune-mod
 fzf
+git-delta
+github-cli
 gobject-introspection
 gperf
 inetutils
+jq
+lazygit
 mariadb
+ncdu
 nmap
 npm
 ntfs-3g
@@ -69,20 +90,28 @@ pacman-contrib
 prettier
 python-pip
 python39
+restic
 rtmpdump
 rubygems
 serverless
+shellcheck
 sshpass
 starship
+tealdeer
 tk
 tmux
+tree-sitter-cli
+unrar
 uv
 wget
+xclip
 xorg-mkfontscale
 xorg-xhost
 xsel
 yarn
 yay
+yt-dlp
+zip
 zoxide
 
 # Apps
@@ -92,10 +121,13 @@ arandr
 bleachbit
 bruno-bin
 chromium
+claude-desktop
 dbeaver
 dolphin
+feh
 filezilla
 firefox
+flameshot
 google-chrome
 gparted
 gpicview
@@ -103,17 +135,22 @@ htop
 insync
 keepassxc
 kmail
-knotes
+mpv
 neovim
 nvidia-settings
+obs-studio
 okular
 parole
+pavucontrol
 ristretto
 simplescreenrecorder
 snapd
 ssr
 steam
+syncthing
+timeshift
 vlc
+xarchiver
 xfce4-screensaver
 
 # Plugins
@@ -123,6 +160,7 @@ libreoffice-fresh-es
 thunar-archive-plugin
 thunar-media-tags-plugin
 vlc-plugins-all
+xfce4-goodies
 
 # Left out: 109 packages with unknown use, not used since an upgrade less than
 # 180 days ago. See them with: package-usage report | grep unknown
