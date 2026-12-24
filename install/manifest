@@ -32,3 +32,8 @@ link dolphin/media-info.desktop  .local/share/kio/servicemenus/media-info.deskto
 link ssh/config.d                .ssh/config.d
 link ssh/ssh-agent.conf          .config/environment.d/ssh-agent.conf
 link fonts                       .fonts
+
+link systemd/hoard-local.service    .config/systemd/user/hoard-local.service
+link systemd/hoard-local.timer      .config/systemd/user/hoard-local.timer
+link systemd/hoard-external.service .config/systemd/user/hoard-external.service
+link systemd/hoard-external.timer   .config/systemd/user/hoard-external.timer

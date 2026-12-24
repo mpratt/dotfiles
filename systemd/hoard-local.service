@@ -1,0 +1,8 @@
+[Unit]
+Description=Back up my folders to the backup partition
+
+[Service]
+Type=oneshot
+Nice=10
+IOSchedulingClass=idle
+ExecStart=%h/.bin/sync/hoard sync --scheduled

@@ -1,0 +1,345 @@
+#!/bin/bash
+# Exercises bin/sync/hoard against throwaway folders. mountpoint is faked: a folder counts as mounted when it holds .mounted.
+set -uo pipefail
+# shellcheck source=tests/assert.sh
+source "$(dirname "${BASH_SOURCE[0]}")/assert.sh"
+
+host=$(uname -n)
+user=$(id -un)
+
+new_world() {
+    world=$(make_temp_dir)
+    home="${world}/home"
+    data="${world}/data"
+    local_root="${world}/backup/${user}"
+    external_root="${world}/external/${host}/${user}"
+    mkdir -p "${home}" "${data}/Documents" "${data}/Projects/acme/site" "${world}/bin" "${local_root}" "${world}/external"
+    touch "${world}/backup/.mounted" "${world}/external/.mounted"
+    echo one > "${data}/Documents/one"
+    echo code > "${data}/Projects/acme/site/index"
+    ln -s "${data}/Documents" "${home}/Documents"
+    ln -s "${data}/Projects" "${home}/Projects"
+    # shellcheck disable=SC2016 # expands when the fake runs
+    printf '#!/bin/bash\n[ -e "${@: -1}/.mounted" ]\n' > "${world}/bin/mountpoint"
+    chmod +x "${world}/bin/mountpoint"
+}
+
+fake_command() {
+    printf '#!/bin/bash\n%s\n' "${2}" > "${world}/bin/${1}"
+    chmod +x "${world}/bin/${1}"
+}
+
+hoard() {
+    env HOME="${home}" XDG_STATE_HOME="${world}/state" PATH="${world}/bin:${PATH}" \
+        HOARD_LOCAL_MOUNT="${world}/backup" HOARD_EXTERNAL_MOUNT="${world}/external" HOARD_ETC="${world}/etc" \
+        HOARD_MAX_DELETIONS=3 "${REPO}/bin/sync/hoard" "$@" < /dev/null > "${world}/output" 2>&1
+}
+
+archives() {
+    find "${local_root}/Archive" -type f -name "${1}" 2> /dev/null
+}
+
+echo "hoard sync"
+new_world
+check "succeeds" hoard sync Documents
+check "copies the files behind a symlinked folder" [ "$(cat "${local_root}/Documents/one")" = "one" ]
+refute "copies only the chosen folders" [ -e "${local_root}/Projects" ]
+rm "${data}/Documents/one"
+echo two > "${data}/Documents/two"
+hoard sync Documents
+refute "mirrors deletions" [ -e "${local_root}/Documents/one" ]
+refute "rejects unknown names" hoard sync Nonsense
+refute "rejects unknown commands" hoard explode
+
+echo "hoard sync without the drive"
+new_world
+rm "${world}/backup/.mounted"
+refute "fails" hoard sync Documents
+refute "writes nothing" [ -e "${local_root}/Documents" ]
+
+echo "hoard safety stops"
+new_world
+hoard sync Documents
+rm "${data}/Documents/one"
+refute "stops when the source became empty" hoard sync Documents
+check "keeps the copy of an emptied source" [ -e "${local_root}/Documents/one" ]
+rm "${home}/Documents"
+refute "stops when the source is missing" hoard sync Documents
+check "keeps the copy of a missing source" [ -e "${local_root}/Documents/one" ]
+
+new_world
+touch "${data}/Documents/"{a,b,c,d,e}
+hoard sync Documents
+rm "${data}/Documents/"{a,b,c,d,e}
+refute "stops on many deletions" hoard sync Documents
+check "keeps the files" [ -e "${local_root}/Documents/a" ]
+check "deletes them with --yes" hoard sync --yes Documents
+refute "applied the deletions" [ -e "${local_root}/Documents/a" ]
+
+new_world
+mkdir -p "${data}/Documents/node_modules/"{a,b,c,d,e}
+hoard sync Documents
+rm -r "${data}/Documents/node_modules"
+check "ignores node_modules when counting deletions" hoard sync Documents
+
+new_world
+mkdir -p "${external_root}/Documents"
+echo precious > "${external_root}/Documents/only-here"
+hoard sync Documents
+refute "stops before the first deletion on a drive hoard never wrote to" hoard external Documents
+check "keeps the file that only the drive had" [ -e "${external_root}/Documents/only-here" ]
+
+new_world
+fake_command df 'printf "Avail\n1\n"'
+refute "stops when the target lacks space" hoard sync Documents
+refute "copies nothing without space" [ -e "${local_root}/Documents/one" ]
+
+echo "hoard external"
+new_world
+refute "refuses folders that have no local copy yet" hoard external Documents
+hoard sync Documents
+echo newer > "${data}/Documents/newer"
+check "succeeds" hoard external Documents
+check "copies from the backup partition" [ -e "${external_root}/Documents/one" ]
+refute "does not read the live folder" [ -e "${external_root}/Documents/newer" ]
+mkdir -p "${local_root}/Archive/projects" "${external_root}/Archive"
+echo new > "${local_root}/Archive/projects/new.zip"
+echo old > "${external_root}/Archive/old.zip"
+check "syncs the Archive" hoard external Archive
+check "adds new archives" [ -e "${external_root}/Archive/projects/new.zip" ]
+check "never deletes archives" [ -e "${external_root}/Archive/old.zip" ]
+rm "${world}/external/.mounted"
+refute "fails when unplugged" hoard external Documents
+check "skips quietly when scheduled" hoard external --scheduled
+
+echo "hoard status"
+new_world
+row() {
+    hoard status
+    grep "^Documents" "${world}/output"
+}
+check "reports a missing copy" grep -q "never.*never" <<< "$(row)"
+hoard sync Documents
+check "knows the partition is newer" grep -q "backup partition$" <<< "$(row)"
+hoard external Documents
+check "knows both match" grep -q "same$" <<< "$(row)"
+echo 1 > "${local_root}/.hoard/Documents"
+check "knows the external is newer" grep -q "external drive$" <<< "$(row)"
+echo 9999999999 > "${local_root}/.hoard/Documents"
+rm "${world}/external/.mounted"
+mv "${external_root}" "${world}/unplugged"
+check "remembers the external while unplugged" grep -q "backup partition$" <<< "$(row)"
+refute "does not call an unplugged drive empty" grep -q "never" <<< "$(row)"
+mv "${world}/unplugged" "${external_root}"
+touch "${world}/external/.mounted"
+mkdir -p "${local_root}/Archive"
+echo a > "${local_root}/Archive/a.zip"
+hoard external Archive
+hoard status
+check "matches the Archive after a sync" grep -q "^Archive.*same$" "${world}/output"
+sleep 1.1
+echo b > "${local_root}/Archive/b.zip"
+hoard status
+check "notices archives added by hand" grep -q "^Archive.*backup partition$" "${world}/output"
+
+echo "hoard add"
+new_world
+mkdir -p "${home}/stuff"
+echo thing > "${home}/stuff/file"
+check "archives a folder" hoard add "${home}/stuff"
+check "files other folders by year" [ -n "$(find "${local_root}/Archive/other/$(date +%Y)" -name 'stuff-*.tar.gz')" ]
+check "keeps the original" [ -e "${home}/stuff/file" ]
+check "stores the contents" [ "$(tar xzOf "$(archives 'stuff-*.tar.gz')" stuff/file)" = "thing" ]
+hoard add "${home}/stuff"
+check "never overwrites an earlier archive" [ "$(archives 'stuff-*.tar.gz' | wc -l)" -eq 2 ]
+hoard add "${home}/Documents"
+check "follows a symlinked folder" [ "$(tar xzOf "$(archives 'Documents-*.tar.gz')" Documents/one)" = "one" ]
+hoard add "${home}/Projects/acme/site"
+check "files projects under their client and year" [ -n "$(find "${local_root}/Archive/projects/acme/$(date +%Y)" -name 'site-*.tar.gz')" ]
+refute "fails on a missing path" hoard add "${world}/nothing"
+
+echo "hoard retire"
+new_world
+refute "does not remove without confirmation" hoard retire acme/site
+check "leaves the project" [ -e "${data}/Projects/acme/site/index" ]
+check "retires with --yes" hoard retire --yes acme/site
+refute "removes the project" [ -e "${data}/Projects/acme/site" ]
+check "leaves the client folder" [ -d "${data}/Projects/acme" ]
+check "has the project in the archive" [ "$(tar xzOf "$(archives 'site-*.tar.gz' | head -1)" site/index)" = "code" ]
+refute "refuses a whole client" hoard retire --yes acme
+refute "refuses paths outside Projects" hoard retire --yes "${home}/Documents"
+check "leaves refused folders alone" [ -e "${data}/Documents/one" ]
+mkdir -p "${data}/Projects/acme/broken"
+fake_command tar 'exit 2'
+refute "fails when the archive cannot be made" hoard retire --yes acme/broken
+check "keeps the project after a failed archive" [ -d "${data}/Projects/acme/broken" ]
+check "leaves no partial archive" [ -z "$(archives '*partial*')" ]
+
+echo "hoard retire with the fuzzy finder"
+new_world
+mkdir -p "${data}/Projects/acme/my shop/src" "${data}/Projects/acme/.hidden" "${data}/Projects/acme/_credentials" "${data}/Projects/other/app"
+fake_command fzf "cat > '${world}/offered'; exit 130"
+check "accepts a cancelled choice" hoard retire --yes
+check "offers only the projects inside each client" [ "$(sort "${world}/offered")" = "$(printf '%s\n' 'acme/my shop' acme/site other/app)" ]
+check "removes nothing when cancelled" [ -e "${data}/Projects/acme/site/index" ]
+check "archives nothing when cancelled" [ -z "$(archives '*')" ]
+fake_command fzf 'cat > /dev/null; exit 2'
+refute "fails when the finder fails" hoard retire --yes
+fake_command fzf 'grep "my shop"'
+refute "asks before removing the chosen project" hoard retire
+check "keeps the chosen project without confirmation" [ -d "${data}/Projects/acme/my shop" ]
+check "retires the chosen project" hoard retire --yes
+refute "removes the chosen project" [ -e "${data}/Projects/acme/my shop" ]
+check "leaves the other projects" [ -e "${data}/Projects/acme/site/index" ]
+fake_command fzf "touch '${world}/finder-used'; exit 2"
+check "accepts a full path" hoard retire --yes "${home}/Projects/acme/site"
+refute "removes the project given by path" [ -e "${data}/Projects/acme/site" ]
+refute "skips the finder when given a path" [ -e "${world}/finder-used" ]
+refute "refuses more than one project" hoard retire --yes acme/site other/app
+
+echo "hoard add detection"
+new_world
+year=$(date +%Y)
+today=$(date +%Y-%m-%d)
+stored() {
+    [ -e "${local_root}/Archive/${1}" ]
+}
+mkdir -p "${home}/.config/app" "${home}/stuff"
+echo setting > "${home}/.config/app/rc"
+echo dump > "${home}/stuff/dump-shop_db-202401051530.sql"
+gzip -k "${home}/stuff/dump-shop_db-202401051530.sql"
+echo zipped > "${home}/stuff/2022-03-04_site.zip"
+echo dump > "${data}/Projects/acme/plain.sql"
+hoard add "${home}/stuff/dump-shop_db-202401051530.sql"
+check "files dumps under databases with their own date" stored "databases/2024/shop_db-2024-01-05_1530.sql.tar.gz"
+hoard add "${home}/stuff/dump-shop_db-202401051530.sql.gz"
+check "keeps compressed files as they are" cmp -s "${home}/stuff/dump-shop_db-202401051530.sql.gz" "${local_root}/Archive/databases/2024/shop_db-2024-01-05_1530.sql.gz"
+hoard add "${home}/stuff/2022-03-04_site.zip"
+check "moves a leading date to the end" stored "other/2022/site-2022-03-04.zip"
+hoard add "${data}/Projects/acme/plain.sql"
+check "recognises a dump inside a project" stored "databases/${year}/plain-${today}.sql.tar.gz"
+hoard add "${home}/.config/app"
+check "files hidden home folders under system" stored "system/${host}-${user}/${year}/${today}/app.tar.gz"
+hoard add --as projects/beta "${home}/stuff"
+check "accepts a chosen place" stored "projects/beta/${year}/stuff-${today}.tar.gz"
+refute "rejects an unknown place" hoard add --as nonsense "${home}/stuff"
+refute "rejects a place outside the archive" hoard add --as projects/../../x "${home}/stuff"
+refute "refuses to archive the archive" hoard add "${local_root}/Archive/other"
+
+echo "hoard config"
+new_world
+mkdir -p "${home}/.claude/cache" "${home}/.claude/plans" "${home}/.config/google-chrome" "${home}/.config/rclone" "${home}/.ssh" "${home}/.aws"
+echo token > "${home}/.claude/.credentials.json"
+echo junk > "${home}/.claude/cache/junk"
+echo plan > "${home}/.claude/plans/plan"
+echo theme > "${home}/.config/kdeglobals"
+echo big > "${home}/.config/google-chrome/big"
+echo token > "${home}/.config/rclone/rclone.conf"
+echo key > "${home}/.ssh/id"
+echo key > "${home}/.aws/credentials"
+hoard sync
+refute "is not part of a normal sync" [ -e "${local_root}/Home" ]
+check "copies the chosen groups" hoard config claude ssh
+check "includes Claude data" [ -e "${local_root}/Home/claude/.claude/plans/plan" ]
+refute "leaves out Claude credentials" [ -e "${local_root}/Home/claude/.claude/.credentials.json" ]
+refute "leaves out caches" [ -e "${local_root}/Home/claude/.claude/cache" ]
+refute "skips groups that were not chosen" [ -e "${local_root}/Secrets/aws" ]
+check "stores secrets privately" [ "$(stat -c %a "${local_root}/Secrets")" = "700" ]
+hoard config config
+check "copies .config" [ -e "${local_root}/Home/config/.config/kdeglobals" ]
+refute "leaves out browsers" [ -e "${local_root}/Home/config/.config/google-chrome" ]
+refute "keeps secrets out of the config group" [ -e "${local_root}/Home/config/.config/rclone" ]
+hoard config all
+check "copies every group with all" [ -e "${local_root}/Secrets/aws/.aws/credentials" ]
+refute "rejects unknown groups" hoard config nonsense
+rm "${home}/.claude/plans/plan"
+hoard config claude
+refute "mirrors deletions inside a group" [ -e "${local_root}/Home/claude/.claude/plans/plan" ]
+
+echo "hoard secrets"
+check "copies everything that has a local copy" hoard external
+check "copies plain groups to the external" [ -e "${external_root}/Home/config/.config/kdeglobals" ]
+refute "never copies plain secrets to the external" [ -e "${external_root}/Secrets" ]
+refute "refuses secret groups by name" hoard external ssh
+fake_command gpg 'cat > /dev/null; exit 2'
+refute "fails when encryption fails" hoard secrets
+check "leaves nothing behind after a failure" [ -z "$(find "${external_root}/Secrets" -type f 2> /dev/null)" ]
+rm "${world}/bin/gpg"
+real_gpg=$(type -P gpg)
+fake_command gpg "exec ${real_gpg} --batch --pinentry-mode loopback --passphrase test \"\$@\""
+mkdir -m 700 "${home}/.gnupg"
+check "encrypts to the external" hoard secrets
+bundle=$(find "${external_root}/Secrets" -name '*.tar.gpg')
+decrypted=$(GNUPGHOME="${home}/.gnupg" "${real_gpg}" --batch --pinentry-mode loopback --passphrase test -d "${bundle}" 2> /dev/null | tar xO Secrets/ssh/.ssh/id)
+check "can be decrypted" [ "${decrypted}" = "key" ]
+GNUPGHOME="${home}/.gnupg" gpgconf --kill gpg-agent
+
+echo "hoard duplicates"
+new_world
+store="${local_root}/Archive"
+mkdir -p "${store}/a" "${store}/b" "${world}/src/music/deep"
+echo song > "${world}/src/music/deep/song"
+echo other > "${world}/src/music/other"
+tar czf "${store}/a/whole-2021-01-01.tar.gz" -C "${world}/src" music
+tar czf "${store}/b/part-2021-01-01.tar.gz" -C "${world}/src/music" deep
+python3 -c 'import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], "w"); z.write(sys.argv[2], "song")' "${store}/b/zipped-2020-01-01.zip" "${world}/src/music/deep/song"
+echo changed > "${world}/src/music/other"
+tar czf "${store}/a/changed-2022-01-01.tar.gz" -C "${world}/src" music
+echo broken > "${store}/b/broken.tar.gz"
+before=$(find "${store}" -type f | sort | xargs sha256sum)
+check "succeeds" hoard duplicates
+removable=$(sed -n '/^Fully contained/,/^$/p' "${world}/output")
+check "finds an archive contained in a larger one" grep -q "b/part-2021-01-01.tar.gz" <<< "${removable}"
+check "compares zip with tar" grep -q "b/zipped-2020-01-01.zip" <<< "${removable}"
+refute "keeps archives with unique files" grep -qE "^ .*a/(whole|changed)[^ ]*$" <<< "$(grep -v 'kept in' <<< "${removable}")"
+refute "never calls a broken archive removable" grep -q "broken" <<< "${removable}"
+check "mentions what it could not read" grep -q "b/broken.tar.gz" "${world}/output"
+check "deletes nothing" [ "${before}" = "$(find "${store}" -type f | sort | xargs sha256sum)" ]
+cp "${store}/a/whole-2021-01-01.tar.gz" "${store}/a/whole-2021-01-02.tar.gz"
+hoard duplicates
+check "lists only one of two identical archives" [ "$(sed -n '/^Fully contained/,/^$/p' "${world}/output" | grep -v 'kept in' | grep -c 'a/whole')" -eq 1 ]
+
+new_world
+store="${local_root}/Archive/system/pc"
+mkdir -p "${world}/src/config"
+head -c 100000 /dev/urandom > "${world}/src/config/large"
+for day in 2020-01-01 2021-01-01 2022-01-01; do
+    mkdir -p "${store}/${day%%-*}/${day}"
+    echo "${day}" > "${world}/src/config/small"
+    tar czf "${store}/${day%%-*}/${day}/config.tar.gz" -C "${world}/src" config
+done
+hoard duplicates
+mostly=$(sed -n '/^At least/,/^$/p' "${world}/output")
+check "lists both older snapshots" [ "$(grep -v 'kept in' <<< "${mostly}" | grep -cE '2020-01-01|2021-01-01')" -eq 2 ]
+check "compares them with the newest one, which stays" [ "$(grep -c 'kept in.*2022-01-01' <<< "${mostly}")" -eq 2 ]
+
+echo "hoard etc"
+new_world
+mkdir -p "${world}/etc"
+echo setting > "${world}/etc/readable"
+echo secret > "${world}/etc/shadow"
+chmod 000 "${world}/etc/shadow"
+check "archives /etc despite private files" hoard etc
+check "files it under the host and year" [ -n "$(find "${local_root}/Archive/system/${host}-${user}/$(date +%Y)/$(date +%Y-%m-%d)" -name 'etc*.tar.gz' 2> /dev/null)" ]
+
+echo "hoard menu"
+new_world
+fake_command dialog 'case "$*" in *--checklist*) echo Documents ;; *--menu*) [ -e "'"${world}"'/asked" ] && exit 1; touch "'"${world}"'/asked"; echo sync ;; esac'
+hoard
+check "backs up the ticked folders" [ -e "${local_root}/Documents/one" ]
+refute "skips the unticked folders" [ -e "${local_root}/Projects" ]
+
+echo "hoard locking and log"
+new_world
+mkdir -p "${world}/state/hoard"
+exec 8> "${world}/state/hoard/lock"
+flock -n 8
+refute "refuses to run twice at once" hoard sync Documents
+exec 8>&-
+hoard sync Documents
+check "logs successes" grep -q "sync Documents ok" "${world}/state/hoard/hoard.log"
+rm "${data}/Documents/one"
+hoard sync Documents
+check "logs failures" grep -q "sync Documents FAILED" "${world}/state/hoard/hoard.log"
+
+finish

@@ -1,0 +1,9 @@
+[Unit]
+Description=Back up my folders to the backup partition, daily
+
+[Timer]
+OnCalendar=*-*-* 13:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

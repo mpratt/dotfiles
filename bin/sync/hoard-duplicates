@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""Lists archives whose contents are also inside another archive. Never deletes anything."""
+
+import argparse
+import gzip
+import os
+import re
+import sys
+import tarfile
+import zipfile
+import zlib
+from array import array
+from collections import defaultdict
+from collections.abc import Iterator
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from dataclasses import dataclass
+from hashlib import blake2b
+from pathlib import Path
+from typing import IO
+
+CHUNK = 1 << 20
+TAR_SUFFIXES = (".tar.gz", ".tgz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tar")
+MOSTLY = 0.95
+Contents = dict[int, int]
+
+
+class Unreadable(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Archive:
+    path: Path
+    name: str
+    size: int
+    contents: Contents
+
+    @property
+    def rank(self) -> tuple[str, str]:
+        dates = re.findall(r"20\d\d(?:-\d\d){0,2}", self.name)
+        return (max(dates, key=len) if dates else "", self.name)
+
+
+@dataclass(frozen=True)
+class Match:
+    archive: Archive
+    keeper: Archive
+    shared: float
+
+
+def fingerprint(name: str, size: int, detail: str) -> int:
+    text = f"{os.path.basename(name.rstrip('/'))}\0{size}\0{detail}"
+    return int.from_bytes(blake2b(text.encode("utf-8", "surrogateescape"), digest_size=8).digest())
+
+
+def checksum(stream: IO[bytes]) -> tuple[int, int]:
+    crc = size = 0
+    while chunk := stream.read(CHUNK):
+        crc = zlib.crc32(chunk, crc)
+        size += len(chunk)
+    return crc, size
+
+
+def tar_members(path: Path) -> Iterator[tuple[int, int]]:
+    with tarfile.open(path, "r|*", bufsize=CHUNK) as archive:
+        for member in archive:
+            if member.isfile():
+                stream = archive.extractfile(member)
+                if stream is None:
+                    raise Unreadable(member.name)
+                crc, size = checksum(stream)
+                yield fingerprint(member.name, size, f"{crc:08x}"), size
+            elif not member.isdir():
+                yield fingerprint(member.name, 0, f"{member.type!r}{member.linkname}"), 0
+            archive.members = []
+
+
+def zip_members(path: Path) -> Iterator[tuple[int, int]]:
+    with zipfile.ZipFile(path) as archive:
+        for member in archive.infolist():
+            if member.is_dir():
+                continue
+            if member.flag_bits & 1 and member.CRC == 0 and member.file_size:
+                raise Unreadable("encrypted")
+            yield fingerprint(member.filename, member.file_size, f"{member.CRC:08x}"), member.file_size
+
+
+def file_member(path: Path) -> Iterator[tuple[int, int]]:
+    packed = path.suffix == ".gz"
+    with gzip.open(path) if packed else path.open("rb") as stream:
+        crc, size = checksum(stream)
+    yield fingerprint(path.stem if packed else path.name, size, f"{crc:08x}"), size
+
+
+def read_contents(path: Path) -> Contents:
+    if path.name.endswith(TAR_SUFFIXES):
+        return dict(tar_members(path))
+    if path.suffix == ".zip":
+        return dict(zip_members(path))
+    return dict(file_member(path))
+
+
+def cache_file(path: Path, cache: Path) -> Path:
+    stat = path.stat()
+    key = f"{path.name}\0{stat.st_size}\0{stat.st_mtime_ns}"
+    return cache / blake2b(key.encode("utf-8", "surrogateescape"), digest_size=16).hexdigest()
+
+
+def index(path: Path, cache: Path) -> tuple[Path, str]:
+    target = cache_file(path, cache)
+    if target.exists():
+        return path, ""
+    try:
+        contents = read_contents(path)
+    except (OSError, EOFError, zlib.error, tarfile.TarError, zipfile.BadZipFile, Unreadable) as error:
+        return path, str(error) or type(error).__name__
+    partial = target.with_name(f"{target.name}.{os.getpid()}")
+    partial.write_bytes(array("Q", [n for pair in contents.items() for n in pair]).tobytes())
+    partial.replace(target)
+    return path, ""
+
+
+def load(path: Path, root: Path, cache: Path) -> Archive:
+    numbers = array("Q", cache_file(path, cache).read_bytes())
+    return Archive(path, str(path.relative_to(root)), path.stat().st_size, dict(zip(numbers[::2], numbers[1::2])))
+
+
+def find_contained(archives: list[Archive]) -> list[Match]:
+    holders: dict[int, list[Archive]] = defaultdict(list)
+    for archive in archives:
+        for key in archive.contents:
+            holders[key].append(archive)
+
+    keepers: dict[str, Archive] = {}
+    for archive in archives:
+        if not archive.contents:
+            continue
+        rarest = min(archive.contents, key=lambda key: len(holders[key]))
+        larger = [
+            other for other in holders[rarest]
+            if other is not archive
+            and (len(other.contents), other.rank) > (len(archive.contents), archive.rank)
+            and archive.contents.keys() <= other.contents.keys()
+        ]
+        if larger:
+            keepers[archive.name] = max(larger, key=lambda other: (len(other.contents), other.rank))
+
+    matches = []
+    for archive in archives:
+        if archive.name in keepers:
+            keeper = keepers[archive.name]
+            while keeper.name in keepers:
+                keeper = keepers[keeper.name]
+            matches.append(Match(archive, keeper, 1.0))
+    return matches
+
+
+def find_mostly_contained(archives: list[Archive], skip: set[str]) -> list[Match]:
+    remaining = [archive for archive in archives if archive.name not in skip]
+    holders: dict[int, list[Archive]] = defaultdict(list)
+    for archive in remaining:
+        for key in archive.contents:
+            holders[key].append(archive)
+
+    matches = []
+    flagged: set[str] = set()
+    for archive in sorted(remaining, key=lambda item: item.rank, reverse=True):
+        total = sum(archive.contents.values())
+        if not total:
+            continue
+        biggest = sorted(archive.contents, key=archive.contents.__getitem__, reverse=True)[:5]
+        candidates = {other.name: other for key in biggest for other in holders[key]}
+        best: Match | None = None
+        for other in candidates.values():
+            if other.name in flagged or other.rank <= archive.rank:
+                continue
+            shared = sum(size for key, size in archive.contents.items() if key in other.contents) / total
+            if shared >= MOSTLY and (best is None or shared > best.shared):
+                best = Match(archive, other, shared)
+        if best:
+            flagged.add(archive.name)
+            matches.append(best)
+    return matches
+
+
+def human(size: float) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024:
+            return f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} TB"
+
+
+def report(title: str, matches: list[Match], limit: int) -> None:
+    if not matches:
+        print(f"{title}: none\n")
+        return
+    print(f"{title}: {len(matches)} archives, {human(sum(m.archive.size for m in matches))}")
+    ordered = sorted(matches, key=lambda match: match.archive.size, reverse=True)
+    for match in ordered[:limit]:
+        note = "" if match.shared == 1.0 else f" ({match.shared:.1%} the same)"
+        print(f"  {human(match.archive.size):>9}  {match.archive.name}\n             kept in {match.keeper.name}{note}")
+    if len(ordered) > limit:
+        print(f"  ...and {len(ordered) - limit} smaller ones, use --all to see them")
+    print()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archive", type=Path)
+    parser.add_argument("--all", action="store_true", help="show every match")
+    options = parser.parse_args()
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "hoard"
+    cache.mkdir(parents=True, exist_ok=True)
+
+    paths = sorted(p for p in options.archive.rglob("*") if p.is_file() and not p.name.endswith(".partial"))
+    unreadable: dict[Path, str] = {}
+    new = [path for path in paths if not cache_file(path, cache).exists()]
+    if new:
+        print(f"Reading {len(new)} new archives, later runs reuse this", file=sys.stderr)
+        with ProcessPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
+            jobs = [pool.submit(index, path, cache) for path in sorted(new, key=lambda p: -p.stat().st_size)]
+            for done, job in enumerate(as_completed(jobs), 1):
+                path, error = job.result()
+                if error:
+                    unreadable[path] = error
+                if sys.stderr.isatty():
+                    print(f"\r{done}/{len(new)}", end="", file=sys.stderr)
+        if sys.stderr.isatty():
+            print(file=sys.stderr)
+
+    archives = [load(path, options.archive, cache) for path in paths if path not in unreadable]
+    contained = find_contained(archives)
+    mostly = find_mostly_contained(archives, {match.archive.name for match in contained})
+    limit = len(paths) if options.all else 25
+    report("Fully contained in another archive", contained, limit)
+    report(f"At least {MOSTLY:.0%} contained in a later archive, check before deleting", mostly, limit)
+    empty = [archive.name for archive in archives if not archive.contents]
+    if empty:
+        print(f"Empty archives: {len(empty)}")
+        print(*(f"  {name}" for name in empty[:limit]), "", sep="\n")
+    if unreadable:
+        print(f"Could not be read, so not compared: {len(unreadable)}")
+        print(*(f"  {path.relative_to(options.archive)}: {error}" for path, error in unreadable.items()), "", sep="\n")
+    print("Nothing was deleted.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,701 @@
+#!/bin/bash
+##################################################################
+#  Keeps the current state of my important folders on the backup
+#  partition, and copies that to the external drive.
+#
+#  Live folders -> /mnt/backup/<user> -> external/<host>/<user>
+#
+#  Requires: rsync, tar, gpg, flock, python3, dialog (only for the menu)
+#  Author Michael Pratt
+#  Url: http://michael-pratt.com
+##################################################################
+set -uo pipefail
+
+APPNAME=$(basename "${0}")
+HOST=$(uname -n)
+USERNAME=$(id -un)
+
+LOCAL_MOUNT="${HOARD_LOCAL_MOUNT:-/mnt/backup}"
+EXTERNAL_MOUNT="${HOARD_EXTERNAL_MOUNT:-/run/media/${USERNAME}/storage}"
+ETC_DIR="${HOARD_ETC:-/etc}"
+MAX_DELETIONS="${HOARD_MAX_DELETIONS:-500}"
+
+LOCAL_ROOT="${LOCAL_MOUNT}/${USERNAME}"
+EXTERNAL_ROOT="${EXTERNAL_MOUNT}/${HOST}/${USERNAME}"
+ARCHIVE="${LOCAL_ROOT}/Archive"
+STATE_DIR="${XDG_STATE_HOME:-${HOME}/.local/state}/hoard"
+LOG_FILE="${STATE_DIR}/hoard.log"
+SEEN_DIR="${STATE_DIR}/external-seen"
+
+FOLDERS=('Audio' 'Documents' 'Downloads' 'Pictures' 'Projects' 'Public' 'Videos')
+PLAIN_GROUPS=('claude' 'config' 'desktop' 'shell')
+SECRET_GROUPS=('aws' 'ssh' 'gnupg' 'wallet' 'firefox' 'tokens')
+CONFIG_GROUPS=("${PLAIN_GROUPS[@]}" "${SECRET_GROUPS[@]}")
+EXTERNAL_ITEMS=("${FOLDERS[@]}" "${PLAIN_GROUPS[@]}" 'Archive')
+STATUS_ITEMS=("${FOLDERS[@]}" 'Archive' "${CONFIG_GROUPS[@]}")
+
+declare -A GROUP_PATHS=(
+    [claude]='.claude'
+    [config]='.config'
+    [desktop]='.local/share/applications .local/share/icons .local/share/kio .local/share/user-places.xbel .local/share/zoxide'
+    [shell]='.bash_history'
+    [aws]='.aws'
+    [ssh]='.ssh'
+    [gnupg]='.gnupg'
+    [wallet]='.local/share/kwalletd'
+    [firefox]='.config/mozilla'
+    [tokens]='.claude.json .config/prq .config/rclone .config/signond .config/libaccounts-glib'
+)
+declare -A GROUP_EXCLUDES=(
+    [claude]='/.claude/.credentials.json /.claude/cache /.claude/debug /.claude/downloads /.claude/paste-cache /.claude/session-env /.claude/shell-snapshots'
+    [config]='/.config/google-chrome /.config/chromium /.config/Claude /.config/yarn /.config/mozilla /.config/prq /.config/rclone /.config/signond /.config/libaccounts-glib'
+)
+
+ASSUME_YES=0
+SCHEDULED=0
+PLACE=""
+WORK_DIR=""
+
+usage() {
+    cat << USAGE
+${APPNAME} - keeps my important folders backed up
+
+Usage: ${APPNAME} [COMMAND] [OPTIONS]
+    (no command)         Open the menu
+    sync [FOLDER...]     Copy the main folders, or only some, to the backup partition
+    config GROUP...      Copy groups of home config to the backup partition, or 'all'
+    external [NAME...]   Copy the backup partition to the external drive
+    secrets              Put an encrypted copy of the secret groups on the external drive
+    status               Show the age of each copy and which one is newer
+    add PATH             Save a file or folder in the archive, in the place it belongs
+    retire [PROJECT]     Archive a project, then remove it from ~/Projects.
+                         Opens a fuzzy finder, or give client/project or a full path
+    etc                  Save ${ETC_DIR} in the archive, without its private files
+    duplicates           List archives whose contents are also in another one
+
+    --as PLACE           For add: databases, system, other or projects/CLIENT
+    -y | --yes           Accept deletions and removals without asking
+    --scheduled          Used by the timers: do nothing if the external is unplugged
+    -h | --help          Show this help
+
+Folders:        ${FOLDERS[*]}
+Config groups:  ${PLAIN_GROUPS[*]}
+Secret groups:  ${SECRET_GROUPS[*]}
+Log:            ${LOG_FILE}
+USAGE
+}
+
+log() {
+    printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "${*}" >> "${LOG_FILE}"
+}
+
+fail() {
+    echo "Error: ${*}" >&2
+    log "ERROR ${*}"
+    return 1
+}
+
+confirm() {
+    if [ "${ASSUME_YES}" -eq 1 ]; then
+        return 0
+    fi
+    if [ ! -t 0 ]; then
+        echo "${1} Run it by hand to confirm, or use --yes." >&2
+        return 1
+    fi
+
+    local answer
+    read -r -p "${1} [y/N] " answer
+    [[ "${answer}" == [yY]* ]]
+}
+
+contains() {
+    local wanted="${1}" item
+    shift
+    for item in "$@"; do
+        [ "${item}" = "${wanted}" ] && return 0
+    done
+    return 1
+}
+
+require_local() {
+    mountpoint -q "${LOCAL_MOUNT}" || fail "${LOCAL_MOUNT} is not mounted"
+}
+
+require_external() {
+    mountpoint -q "${EXTERNAL_MOUNT}" || fail "${EXTERNAL_MOUNT} is not mounted"
+}
+
+item_path() {
+    if contains "${1}" "${PLAIN_GROUPS[@]}"; then
+        echo "Home/${1}"
+    elif contains "${1}" "${SECRET_GROUPS[@]}"; then
+        echo "Secrets/${1}"
+    else
+        echo "${1}"
+    fi
+}
+
+##################################################################
+# Stamps: when the data in a copy was read from the live folders
+##################################################################
+read_stamp() {
+    local stamp=0
+    [ -r "${1}" ] && stamp=$(< "${1}")
+    [[ "${stamp}" =~ ^[0-9]+$ ]] || stamp=0
+    echo "${stamp}"
+}
+
+write_stamp() {
+    mkdir -p "$(dirname "${1}")" && echo "${2}" > "${1}"
+}
+
+local_stamp() {
+    if [ "${1}" != "Archive" ]; then
+        read_stamp "${LOCAL_ROOT}/.hoard/${1}"
+        return
+    fi
+
+    local newest=""
+    if [ -d "${ARCHIVE}" ]; then
+        newest=$(find "${ARCHIVE}" -type f -printf '%C@\n' | sort -n | tail -n 1)
+    fi
+    newest="${newest%.*}"
+    echo "${newest:-0}"
+}
+
+remember_external() {
+    if mountpoint -q "${EXTERNAL_MOUNT}" && [ -d "${EXTERNAL_ROOT}/.hoard" ]; then
+        mkdir -p "${SEEN_DIR}"
+        cp "${EXTERNAL_ROOT}/.hoard/"* "${SEEN_DIR}/" 2> /dev/null
+    fi
+    return 0
+}
+
+age() {
+    local stamp="${1}" seconds
+    if [ "${stamp}" -eq 0 ]; then
+        echo "never"
+        return
+    fi
+
+    seconds=$(($(date +%s) - stamp))
+    if [ "${seconds}" -lt 60 ]; then
+        echo "just now"
+    elif [ "${seconds}" -lt 3600 ]; then
+        echo "$((seconds / 60))m ago"
+    elif [ "${seconds}" -lt 172800 ]; then
+        echo "$((seconds / 3600))h ago"
+    else
+        echo "$((seconds / 86400)) days ago"
+    fi
+}
+
+##################################################################
+# rsync with a dry run first: checks free space and deletions
+##################################################################
+guarded_rsync() {
+    local target="${1}" stamp_file="${2}"
+    shift 2
+    local plan="${WORK_DIR}/plan" needed available deletions allowed="${MAX_DELETIONS}" status
+    local progress=()
+
+    mkdir -p "${target}" || return 1
+    LC_ALL=C rsync "$@" --dry-run --stats --out-format='%i %n' "${target}/" > "${plan}"
+    status=$?
+    if [ "${status}" -ne 0 ] && [ "${status}" -ne 24 ]; then
+        fail "rsync could not compare with ${target} (code ${status})"
+        return 1
+    fi
+
+    needed=$(sed -n 's/^Total transferred file size: \([0-9,]*\) bytes.*/\1/p' "${plan}" | tr -d ',')
+    available=$(df --output=avail -B1 "${target}" | tail -n 1 | tr -d ' ')
+    if [ "${needed:-0}" -gt "${available}" ]; then
+        fail "${target} needs ${needed} bytes but only ${available} are free"
+        return 1
+    fi
+
+    deletions=$(grep '^\*deleting' "${plan}" | grep -cvE '(^\*deleting +|/)(node_modules|vendor|\.venv|\.git)/')
+    [ -e "${stamp_file}" ] || allowed=0
+    if [ "${deletions}" -gt "${allowed}" ]; then
+        echo "This would delete ${deletions} files or folders from ${target}, for example:"
+        grep '^\*deleting' "${plan}" | head -n 5 | sed 's/^\*deleting */    /'
+        if ! confirm "Delete them?"; then
+            fail "stopped before deleting ${deletions} entries from ${target}"
+            return 1
+        fi
+    fi
+
+    [ -t 1 ] && progress=(--info=progress2)
+    rsync "$@" "${progress[@]}" "${target}/"
+    status=$?
+    [ "${status}" -eq 0 ] || [ "${status}" -eq 24 ]
+}
+
+has_files() {
+    [ -d "${1}" ] && [ -n "$(find "${1}" -mindepth 1 -print -quit)" ]
+}
+
+mirror_folder() {
+    local source target="${2}" stamp_file="${3}"
+    source=$(readlink -e "${1}") || { fail "${1} does not exist"; return 1; }
+    if ! has_files "${source}" && has_files "${target}"; then
+        fail "${source} is empty but ${target} is not"
+        return 1
+    fi
+    guarded_rsync "${target}" "${stamp_file}" -a --delete "${source}/"
+}
+
+mirror_group() {
+    local name="${1}" target="${2}" stamp_file="${3}" path
+    local sources=() excludes=()
+    for path in ${GROUP_EXCLUDES[${name}]:-}; do
+        excludes+=("--exclude=${path}")
+    done
+    for path in ${GROUP_PATHS[${name}]}; do
+        [ -e "${HOME}/${path}" ] && sources+=("${HOME}/./${path}")
+    done
+    if [ "${#sources[@]}" -eq 0 ]; then
+        echo "Nothing to copy: ${GROUP_PATHS[${name}]} not found"
+        return 2
+    fi
+    guarded_rsync "${target}" "${stamp_file}" -aR --no-specials --delete "${excludes[@]}" "${sources[@]}"
+}
+
+##################################################################
+# Live folders -> backup partition
+##################################################################
+sync_item() {
+    mirror_folder "${HOME}/${1}" "${LOCAL_ROOT}/${1}" "${LOCAL_ROOT}/.hoard/${1}"
+}
+
+config_item() {
+    if contains "${1}" "${SECRET_GROUPS[@]}"; then
+        mkdir -p "${LOCAL_ROOT}/Secrets" && chmod 700 "${LOCAL_ROOT}/Secrets" || return 1
+    fi
+    mirror_group "${1}" "${LOCAL_ROOT}/$(item_path "${1}")" "${LOCAL_ROOT}/.hoard/${1}"
+}
+
+##################################################################
+# Backup partition -> external drive
+##################################################################
+external_item() {
+    local name="${1}"
+    local source target stamp_file="${EXTERNAL_ROOT}/.hoard/${name}"
+    source="${LOCAL_ROOT}/$(item_path "${name}")"
+    target="${EXTERNAL_ROOT}/$(item_path "${name}")"
+    if [ "$(local_stamp "${name}")" -eq 0 ]; then
+        fail "${name} has no copy on the backup partition yet"
+        return 1
+    fi
+    if [ "${name}" = "Archive" ]; then
+        guarded_rsync "${target}" "${stamp_file}" -a --ignore-existing --exclude='.*.partial' "${source}/"
+        return
+    fi
+    mirror_folder "${source}" "${target}" "${stamp_file}"
+}
+
+sync_items() {
+    local command="${1}" name started stamp status failures=0
+    shift
+    for name in "$@"; do
+        echo "** ${command} ${name}"
+        started=$(date +%s)
+        stamp="${started}"
+        [ "${command}" = "external" ] && stamp=$(local_stamp "${name}")
+        "${command}_item" "${name}"
+        status=$?
+        if [ "${status}" -eq 2 ]; then
+            log "${command} ${name} skipped, nothing to copy"
+        elif [ "${status}" -eq 0 ]; then
+            if [ "${command}" = "external" ]; then
+                write_stamp "${EXTERNAL_ROOT}/.hoard/${name}" "${stamp}"
+            else
+                write_stamp "${LOCAL_ROOT}/.hoard/${name}" "${stamp}"
+            fi
+            log "${command} ${name} ok ($(($(date +%s) - started))s)"
+        else
+            log "${command} ${name} FAILED"
+            failures=$((failures + 1))
+        fi
+    done
+    remember_external
+    if [ "${failures}" -gt 0 ]; then
+        echo "${failures} failed, see ${LOG_FILE}" >&2
+        return 1
+    fi
+}
+
+check_names() {
+    local known="${1}" name
+    shift
+    for name in "$@"; do
+        # shellcheck disable=SC2086 # item names are single words
+        if ! contains "${name}" ${known}; then
+            fail "unknown name ${name}, use: ${known}"
+            return 1
+        fi
+    done
+}
+
+command_sync() {
+    [ "$#" -eq 0 ] && set -- "${FOLDERS[@]}"
+    check_names "${FOLDERS[*]}" "$@" && require_local && sync_items sync "$@"
+}
+
+command_config() {
+    if [ "$#" -eq 0 ]; then
+        fail "choose groups or 'all': ${CONFIG_GROUPS[*]}"
+        return 1
+    fi
+    [ "${*}" = "all" ] && set -- "${CONFIG_GROUPS[@]}"
+    check_names "${CONFIG_GROUPS[*]}" "$@" && require_local && sync_items config "$@"
+}
+
+command_external() {
+    if [ "${SCHEDULED}" -eq 1 ] && ! mountpoint -q "${EXTERNAL_MOUNT}"; then
+        log "external skipped, drive unplugged"
+        return 0
+    fi
+    require_local && require_external || return 1
+
+    local name ready=()
+    if [ "$#" -eq 0 ]; then
+        for name in "${EXTERNAL_ITEMS[@]}"; do
+            if [ "$(local_stamp "${name}")" -ne 0 ]; then
+                ready+=("${name}")
+            else
+                echo "-- skipping ${name}, it has no copy on the backup partition yet"
+            fi
+        done
+        [ "${#ready[@]}" -gt 0 ] || { fail "nothing has been backed up yet"; return 1; }
+        set -- "${ready[@]}"
+    fi
+    check_names "${EXTERNAL_ITEMS[*]}" "$@" && sync_items external "$@"
+}
+
+##################################################################
+# Which copy is newer
+##################################################################
+newer_copy() {
+    if [ "${1}" -eq "${2}" ]; then
+        [ "${1}" -eq 0 ] && echo "-" || echo "same"
+    elif [ "${1}" -gt "${2}" ]; then
+        echo "backup partition"
+    else
+        echo "external drive"
+    fi
+}
+
+command_status() {
+    require_local || return 1
+    remember_external
+    local name here there
+    printf '%-11s %-15s %-15s %s\n' "" "Partition" "External" "Newer copy"
+    for name in "${STATUS_ITEMS[@]}"; do
+        here=$(local_stamp "${name}")
+        there=$(read_stamp "${SEEN_DIR}/${name}")
+        printf '%-11s %-15s %-15s %s\n' "${name}" "$(age "${here}")" "$(age "${there}")" "$(newer_copy "${here}" "${there}")"
+    done
+    echo ""
+    mountpoint -q "${EXTERNAL_MOUNT}" || echo "The external drive is unplugged: showing what it held when last seen."
+    if [ -s "${LOG_FILE}" ]; then
+        echo "Latest log entries:"
+        tail -n 5 "${LOG_FILE}" | sed 's/^/    /'
+    fi
+}
+
+##################################################################
+# Archive: works out where a file belongs and what to call it
+##################################################################
+detect_place() {
+    local source="${1}" projects home relative
+    projects=$(readlink -e "${HOME}/Projects")
+    home=$(readlink -e "${HOME}")
+    if [ -f "${source}" ] && [[ "$(basename "${source}")" =~ (\.sql(\.|$)|^dump-) ]]; then
+        echo "databases"
+    elif [ -n "${projects}" ] && [[ "${source}" == "${projects}/"* ]]; then
+        relative="${source#"${projects}/"}"
+        echo "projects/${relative%%/*}"
+    elif [[ "${source}" == "${home}/."* || "${source}" =~ ^/(etc|boot|usr|var|opt|root|srv)(/|$) ]]; then
+        echo "system"
+    else
+        echo "other"
+    fi
+}
+
+valid_place() {
+    [[ "${1}" =~ ^(databases|system|other|projects/[A-Za-z0-9][A-Za-z0-9._-]*)$ ]]
+}
+
+unused_path() {
+    local folder="${1}" name="${2}" extension="${3}"
+    if [ -e "${folder}/${name}${extension}" ]; then
+        name="${name}-$(date +%H%M%S)-$$"
+    fi
+    echo "${folder}/${name}${extension}"
+}
+
+destination() {
+    local source="${1}" place="${2}" name extension=".tar.gz" date before after
+    local packed='((\.sql)?\.(tar\.(gz|xz|bz2|zst)|tgz|zip|7z|rar|gz|bz2|xz|zst))$'
+    local dated='^(|.*[^0-9])(20[0-9]{2})-?(0[1-9]|1[0-2])-?(0[1-9]|[12][0-9]|3[01])([-_]?([0-9]{4}))?($|[^0-9].*)$'
+    name=$(basename "${source}")
+    if [ -f "${source}" ] && [[ "${name}" =~ ${packed} ]]; then
+        extension="${BASH_REMATCH[1]}"
+        name="${name%"${extension}"}"
+    elif [ -f "${source}" ] && [[ "${name}" == *.sql ]]; then
+        extension=".sql.tar.gz"
+        name="${name%.sql}"
+    fi
+
+    if [ "${place}" = "system" ]; then
+        unused_path "${ARCHIVE}/system/${HOST}-${USERNAME}/$(date +%Y/%Y-%m-%d)" "${name#.}" "${extension}"
+        return
+    fi
+
+    [ "${place}" = "databases" ] && name="${name#dump-}"
+    date=$(date +%Y-%m-%d)
+    if [[ "${name}" =~ ${dated} ]]; then
+        before="${BASH_REMATCH[1]%[-_]}"
+        date="${BASH_REMATCH[2]}-${BASH_REMATCH[3]}-${BASH_REMATCH[4]}${BASH_REMATCH[6]:+_${BASH_REMATCH[6]}}"
+        after="${BASH_REMATCH[7]}"
+        if [ -z "${before}" ]; then
+            before="${after#[-_]}"
+            after=""
+        fi
+        name="${before:-backup}-${date}${after}"
+    else
+        name="${name#.}-${date}"
+    fi
+    unused_path "${ARCHIVE}/${place}/${date%%-*}" "${name}" "${extension}"
+}
+
+is_packed() {
+    [ -f "${1}" ] && [[ "${1}" =~ \.(tar\.(gz|xz|bz2|zst)|tgz|zip|7z|rar|gz|bz2|xz|zst)$ ]]
+}
+
+pack() {
+    local source="${1}" partial="${2}" parent name
+    parent=$(dirname "${source}")
+    name=$(basename "${source}")
+    if is_packed "${source}"; then
+        cp -p -- "${source}" "${partial}" && cmp -s -- "${source}" "${partial}"
+    else
+        tar czf "${partial}" -C "${parent}" -- "${name}" && tar --compare -zf "${partial}" -C "${parent}"
+    fi
+}
+
+save_archive() {
+    local source="${1}" path="${2}" packer="${3}" folder partial
+    folder=$(dirname "${path}")
+    partial="${folder}/.$(basename "${path}").partial"
+    mkdir -p "${folder}" || return 1
+    if ! "${packer}" "${source}" "${partial}"; then
+        rm -f "${partial}"
+        fail "could not make a matching archive of ${source}"
+        return 1
+    fi
+    mv -n "${partial}" "${path}" || return 1
+    log "archived ${source} to ${path}"
+    echo "Saved ${path}"
+}
+
+command_add() {
+    local source place
+    [ "$#" -eq 1 ] || { fail "add needs one file or folder"; return 1; }
+    source=$(readlink -e "${1}") || { fail "${1} does not exist"; return 1; }
+    if [ "${source}" = "$(readlink -e "${ETC_DIR}")" ]; then
+        command_etc
+        return
+    fi
+    if [[ "${source}/" == "$(readlink -m "${LOCAL_MOUNT}")/"* ]]; then
+        fail "${source} is already on the backup partition"
+        return 1
+    fi
+    place="${PLACE:-$(detect_place "${source}")}"
+    if ! valid_place "${place}"; then
+        fail "unknown place ${place}, use databases, system, other or projects/CLIENT"
+        return 1
+    fi
+    require_local || return 1
+    echo "Filing ${source} under ${place}"
+    save_archive "${source}" "$(destination "${source}" "${place}")" pack
+}
+
+choose_project() {
+    command -v fzf > /dev/null || { fail "choosing a project needs fzf, or give its path"; return 2; }
+    find "${1}" -mindepth 2 -maxdepth 2 -type d -not -path "${1}/.*" -not -name '[._]*' -printf '%P\n' | sort \
+        | fzf --prompt "Retire project: "
+}
+
+command_retire() {
+    local source projects status
+    [ "$#" -le 1 ] || { fail "retire takes one project"; return 1; }
+    projects=$(readlink -e "${HOME}/Projects") || { fail "${HOME}/Projects does not exist"; return 1; }
+    if [ "$#" -eq 0 ]; then
+        source=$(choose_project "${projects}")
+        status=$?
+        if [ "${status}" -eq 1 ] || [ "${status}" -eq 130 ]; then
+            echo "Nothing chosen"
+            return 0
+        fi
+        [ "${status}" -eq 0 ] || return "${status}"
+        set -- "${projects}/${source}"
+    fi
+    source=$(readlink -e "${projects}/${1}") || source=$(readlink -e "${1}") || { fail "${1} does not exist"; return 1; }
+    if [[ "${source}" != "${projects}/"*/* ]]; then
+        fail "${source} is not a project inside ${projects}/<client>/"
+        return 1
+    fi
+
+    require_local || return 1
+    save_archive "${source}" "$(destination "${source}" "$(detect_place "${source}/")")" pack || return 1
+    if ! confirm "Remove ${source}? Its archive is only on the backup partition until the next external sync."; then
+        echo "Kept ${source}"
+        return 1
+    fi
+    rm -rf -- "${source}" && log "retired ${source}" && echo "Removed ${source}"
+}
+
+pack_etc() {
+    tar czf "${2}" --ignore-failed-read --warning=no-failed-read \
+        -C "$(dirname "${1}")" -- "$(basename "${1}")" && tar tzf "${2}" > /dev/null
+}
+
+command_etc() {
+    require_local && save_archive "${ETC_DIR}" "$(destination "${ETC_DIR}" system)" pack_etc \
+        && echo "Files only root can read were left out"
+}
+
+command_duplicates() {
+    require_local && nice "$(dirname "$(readlink -f "${0}")")/hoard-duplicates" "${ARCHIVE}"
+}
+
+command_secrets() {
+    local folder="${EXTERNAL_ROOT}/Secrets" path partial name ready=()
+    require_local && require_external || return 1
+    for name in "${SECRET_GROUPS[@]}"; do
+        [ "$(local_stamp "${name}")" -ne 0 ] && ready+=("${name}")
+    done
+    [ "${#ready[@]}" -gt 0 ] || { fail "back up a secret group first: ${APPNAME} config ${SECRET_GROUPS[*]}"; return 1; }
+
+    path="${folder}/secrets-$(date +%Y-%m-%d_%H%M%S).tar.gpg"
+    partial="${path}.partial"
+    mkdir -p "${folder}" || return 1
+    if ! tar cf - -C "${LOCAL_ROOT}" Secrets | gpg --symmetric --cipher-algo AES256 --no-symkey-cache --output "${partial}" 9>&-; then
+        rm -f "${partial}"
+        fail "could not encrypt the secrets"
+        return 1
+    fi
+    mv -n "${partial}" "${path}" || return 1
+    for name in "${ready[@]}"; do
+        write_stamp "${EXTERNAL_ROOT}/.hoard/${name}" "$(local_stamp "${name}")"
+    done
+    remember_external
+    log "secrets (${ready[*]}) encrypted to ${path}"
+    echo "Saved ${path}. It cannot be opened without the passphrase."
+}
+
+##################################################################
+# Menu
+##################################################################
+choose_items() {
+    local title="${1}" name entries=()
+    shift
+    remember_external
+    for name in "$@"; do
+        entries+=("${name}" "partition: $(age "$(local_stamp "${name}")"), external: $(age "$(read_stamp "${SEEN_DIR}/${name}")")" off)
+    done
+    dialog --stdout --separate-output --title "${title}" --checklist "Space selects, Enter accepts" 18 76 10 "${entries[@]}"
+}
+
+menu_sync() {
+    local command="${1}" title="${2}" selection names
+    shift 2
+    selection=$(choose_items "${title}" "$@") || return 0
+    [ -n "${selection}" ] || return 0
+    mapfile -t names <<< "${selection}"
+    clear
+    "command_${command}" "${names[@]}"
+}
+
+menu_path() {
+    local command="${1}" title="${2}" start="${3}" path
+    path=$(dialog --stdout --title "${title}" --inputbox "Path" 9 76 "${start}") || return 0
+    [ -n "${path}" ] || return 0
+    clear
+    "command_${command}" "${path}"
+}
+
+pause() {
+    [ -t 0 ] && read -r -p "Press Enter to return to the menu "
+    return 0
+}
+
+command_menu() {
+    local choice
+    command -v dialog > /dev/null || { fail "the menu needs dialog"; return 1; }
+    require_local || return 1
+    while choice=$(dialog --stdout --title "${APPNAME}" --cancel-label "Exit" --menu "What do you want to do?" 18 76 10 \
+        sync "Copy main folders to the backup partition" \
+        config "Copy home config: aws, claude, config, ssh..." \
+        external "Copy the backup partition to the external drive" \
+        status "See which copy is newer" \
+        add "Save any file or folder in the archive" \
+        retire "Archive a project and remove it" \
+        etc "Save ${ETC_DIR} in the archive" \
+        duplicates "Find archives that could be deleted" \
+        secrets "Encrypt my secrets to the external drive"); do
+        case "${choice}" in
+            sync) menu_sync sync "Main folders to the backup partition" "${FOLDERS[@]}" ;;
+            config) menu_sync config "Home config to the backup partition" "${CONFIG_GROUPS[@]}" ;;
+            external) menu_sync external "Copy to the external drive" "${EXTERNAL_ITEMS[@]}" ;;
+            add) menu_path add "Save in the archive" "${HOME}/" ;;
+            *) clear; "command_${choice}" ;;
+        esac
+        pause
+    done
+    clear
+}
+
+##################################################################
+# Lets do this
+##################################################################
+main() {
+    local command="" arguments=()
+    while [ "$#" -gt 0 ]; do
+        case "${1}" in
+            -y | --yes) ASSUME_YES=1 ;;
+            --scheduled) SCHEDULED=1 ;;
+            --as)
+                [ "$#" -gt 1 ] || { echo "--as needs a place" >&2; return 1; }
+                PLACE="${2}"
+                shift
+                ;;
+            -h | --help) usage; return 0 ;;
+            -*) echo "Unknown option ${1}" >&2; return 1 ;;
+            *) if [ -z "${command}" ]; then command="${1}"; else arguments+=("${1}"); fi ;;
+        esac
+        shift
+    done
+    command="${command:-menu}"
+    if ! contains "${command}" menu sync config external status add retire etc secrets duplicates; then
+        usage >&2
+        return 1
+    fi
+
+    mkdir -p "${STATE_DIR}" || return 1
+    if ! contains "${command}" status duplicates; then
+        exec 9> "${STATE_DIR}/lock"
+        if ! flock -n 9; then
+            fail "another ${APPNAME} is already running"
+            return 1
+        fi
+    fi
+    WORK_DIR=$(mktemp -d) || return 1
+    trap 'rm -rf "${WORK_DIR}"' EXIT
+    "command_${command}" "${arguments[@]}"
+}
+
+main "$@"

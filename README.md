@@ -19,6 +19,17 @@ again only touches what changed. Everything is configured and tweaked within `~/
 The directories are self-explanatory: bash has the bash configuration files, nvim has my
 Neovim setup, etc etc. To add a new file, put it in the repo and add a line to the manifest.
 
+## Backups
+
+`hoard` mirrors my important folders to `/mnt/backup`, and from there to the external drive.
+Run it alone for a menu, or see `hoard --help`. Its timers are installed but off. To turn them on:
+
+```sh
+systemctl --user enable --now hoard-local.timer hoard-external.timer
+```
+
+## Uninstall
+
 To uninstall you can run:
 
 ```sh

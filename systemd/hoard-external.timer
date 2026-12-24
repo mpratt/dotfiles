@@ -1,0 +1,9 @@
+[Unit]
+Description=Copy the backup partition to the external drive, weekly
+
+[Timer]
+OnCalendar=Sun *-*-* 15:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
