@@ -7,7 +7,8 @@
 #set -e
 APPNAME=$(basename "${0}")
 VERSION="0.1"
-EXTERNALDRIVE="/run/media/$(whoami)/storage/$(cat /etc/hostname)/$(whoami)"
+MOUNT="/run/media/$(whoami)/storage"
+EXTERNALDRIVE="${MOUNT}/$(cat /etc/hostname)/$(whoami)"
 SUPPORTEDFOLDERS=('Audio' 'Documents' 'Pictures' 'Downloads' 'Projects' 'Videos' 'Public' 'Games')
 FOLDERS=()
 
@@ -72,8 +73,8 @@ while [ -n "$1" ]; do
     esac
 done
 
-if [[ "$(mountpoint -q "${EXTERNALDRIVE}")" ]]; then
-    echo "Error: ${EXTERNALDRIVE} is not a mountpoint!"
+if ! mountpoint -q "${MOUNT}"; then
+    echo "Error: ${MOUNT} is not a mountpoint!"
     exit 1
 fi
 if [ "${#FOLDERS[@]}" -eq "0" ]; then
