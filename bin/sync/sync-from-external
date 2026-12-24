@@ -1,14 +1,14 @@
 #!/bin/bash
 ##################################################################
 #  Pull my directories from external drive
-#  Author Michael Pratt 
+#  Author Michael Pratt
 #  Url: http://michael-pratt.com
 ##################################################################
 #set -e
 APPNAME=$(basename "${0}")
 VERSION="0.1"
 EXTERNALDRIVE="/run/media/$(whoami)/storage/$(cat /etc/hostname)/$(whoami)"
-SUPPORTEDFOLDERS=( 'Audio' 'Documents' 'Pictures' 'Downloads' 'Projects' 'Videos' 'Public' 'Games' )
+SUPPORTEDFOLDERS=('Audio' 'Documents' 'Pictures' 'Downloads' 'Projects' 'Videos' 'Public' 'Games')
 FOLDERS=()
 
 #################################################################
@@ -42,11 +42,11 @@ function external_sync() {
     [ ! -e "${srcfolder}" ] && echo "Error: ${srcfolder} doesnt exist" && exit 1
 
     case ${1} in
-        Documents|Audio|Pictures|Games) extraflags="--delete --exclude .git --exclude Playlists" ;;
-        Projects) extraflags="" ;;
-        Downloads|Public) extraflags="--exclude .git" ;;
-        Videos) extraflags="--exclude movies --exclude series" ;;
-        *) echo "${folder} is not supported" && exit 1 ;;
+    Documents | Audio | Pictures | Games) extraflags="--delete --exclude .git --exclude Playlists" ;;
+    Projects) extraflags="" ;;
+    Downloads | Public) extraflags="--exclude .git" ;;
+    Videos) extraflags="--exclude movies --exclude series" ;;
+    *) echo "${folder} is not supported" && exit 1 ;;
     esac
 
     # shellcheck disable=SC2086 # extraflags holds several rsync flags and must split
@@ -58,9 +58,17 @@ function external_sync() {
 ##################################################################
 while [ -n "$1" ]; do
     case ${1} in
-        -f|--folder) shift; FOLDERS+=( "${1}" ); shift ;;
-        -a|--all) shift; FOLDERS=( "${SUPPORTEDFOLDERS[@]}" ) ;;
-        -h|--help) external_usage; exit 0 ;;
+    -f | --folder)
+        shift
+        FOLDERS+=("${1}"); shift
+        ;;
+    -a | --all)
+        shift
+        FOLDERS=("${SUPPORTEDFOLDERS[@]}")
+        ;;
+    -h | --help)
+        external_usage; exit 0
+        ;;
     esac
 done
 
