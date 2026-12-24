@@ -239,25 +239,25 @@ echo key > "${home}/.aws/credentials"
 hoard sync
 refute "is not part of a normal sync" [ -e "${local_root}/Home" ]
 check "copies the chosen groups" hoard config claude ssh
-check "includes Claude data" [ -e "${local_root}/Home/claude/.claude/plans/plan" ]
-refute "leaves out Claude credentials" [ -e "${local_root}/Home/claude/.claude/.credentials.json" ]
-refute "leaves out caches" [ -e "${local_root}/Home/claude/.claude/cache" ]
+check "includes Claude data" [ -e "${local_root}/Home/claude/_claude/plans/plan" ]
+refute "leaves out Claude credentials" [ -e "${local_root}/Home/claude/_claude/.credentials.json" ]
+refute "leaves out caches" [ -e "${local_root}/Home/claude/_claude/cache" ]
 refute "skips groups that were not chosen" [ -e "${local_root}/Secrets/aws" ]
 check "stores secrets privately" [ "$(stat -c %a "${local_root}/Secrets")" = "700" ]
 hoard config config
-check "copies .config" [ -e "${local_root}/Home/config/.config/kdeglobals" ]
-refute "leaves out browsers" [ -e "${local_root}/Home/config/.config/google-chrome" ]
-refute "keeps secrets out of the config group" [ -e "${local_root}/Home/config/.config/rclone" ]
+check "copies .config" [ -e "${local_root}/Home/config/_config/kdeglobals" ]
+refute "leaves out browsers" [ -e "${local_root}/Home/config/_config/google-chrome" ]
+refute "keeps secrets out of the config group" [ -e "${local_root}/Home/config/_config/rclone" ]
 hoard config all
-check "copies every group with all" [ -e "${local_root}/Secrets/aws/.aws/credentials" ]
+check "copies every group with all" [ -e "${local_root}/Secrets/aws/_aws/credentials" ]
 refute "rejects unknown groups" hoard config nonsense
 rm "${home}/.claude/plans/plan"
 hoard config claude
-refute "mirrors deletions inside a group" [ -e "${local_root}/Home/claude/.claude/plans/plan" ]
+refute "mirrors deletions inside a group" [ -e "${local_root}/Home/claude/_claude/plans/plan" ]
 
 echo "hoard secrets"
 check "copies everything that has a local copy" hoard external
-check "copies plain groups to the external" [ -e "${external_root}/Home/config/.config/kdeglobals" ]
+check "copies plain groups to the external" [ -e "${external_root}/Home/config/_config/kdeglobals" ]
 refute "never copies plain secrets to the external" [ -e "${external_root}/Secrets" ]
 refute "refuses secret groups by name" hoard external ssh
 fake_command gpg 'cat > /dev/null; exit 2'
@@ -269,9 +269,35 @@ fake_command gpg "exec ${real_gpg} --batch --pinentry-mode loopback --passphrase
 mkdir -m 700 "${home}/.gnupg"
 check "encrypts to the external" hoard secrets
 bundle=$(find "${external_root}/Secrets" -name '*.tar.gpg')
-decrypted=$(GNUPGHOME="${home}/.gnupg" "${real_gpg}" --batch --pinentry-mode loopback --passphrase test -d "${bundle}" 2> /dev/null | tar xO Secrets/ssh/.ssh/id)
+decrypted=$(GNUPGHOME="${home}/.gnupg" "${real_gpg}" --batch --pinentry-mode loopback --passphrase test -d "${bundle}" 2> /dev/null | tar xO Secrets/ssh/_ssh/id)
 check "can be decrypted" [ "${decrypted}" = "key" ]
 GNUPGHOME="${home}/.gnupg" gpgconf --kill gpg-agent
+
+echo "hoard visible names"
+new_world
+mkdir -p "${home}/.claude/.nested" "${home}/.local/share/kwalletd"
+for item in a b c d e; do echo "${item}" > "${home}/.claude/${item}"; done
+echo hidden > "${home}/.claude/.nested/file"
+echo token > "${home}/.claude.json"
+echo history > "${home}/.bash_history"
+echo wallet > "${home}/.local/share/kwalletd/wallet"
+hoard config claude shell wallet tokens
+hoard external claude
+check "leaves no hidden names at the top of a group" [ -z "$(find "${local_root}/Home" "${local_root}/Secrets" "${external_root}/Home" -mindepth 2 -maxdepth 2 -name '.*')" ]
+check "shows hidden files" [ "$(cat "${local_root}/Home/shell/_bash_history" "${local_root}/Secrets/tokens/_claude.json")" = "$(printf 'history\ntoken')" ]
+check "shows nested groups" [ -e "${local_root}/Secrets/wallet/_local/share/kwalletd/wallet" ]
+check "keeps the names inside as they are" [ -e "${local_root}/Home/claude/_claude/.nested/file" ]
+inode=$(stat -c %i "${local_root}/Home/claude/_claude/a")
+hoard config claude
+check "copies nothing again when nothing changed" grep -q "config claude ok (.*), copied 0 files (0), deleted 0" "${world}/state/hoard/hoard.log"
+for root in "${local_root}" "${external_root}"; do mv "${root}/Home/claude/_claude" "${root}/Home/claude/.claude"; done
+check "accepts copies with the old hidden names" hoard external claude
+check "renames them on the partition without copying" [ "$(stat -c %i "${local_root}/Home/claude/_claude/a")" = "${inode}" ]
+check "renames them on the external" [ -e "${external_root}/Home/claude/_claude/a" ]
+refute "leaves no hidden copy behind" [ -e "${external_root}/Home/claude/.claude" ]
+rm "${home}/.claude/"{a,b,c,d,e}
+refute "still stops on many deletions" hoard config claude
+check "shows the names after stopping" [ -e "${local_root}/Home/claude/_claude/a" ]
 
 echo "hoard duplicates"
 new_world

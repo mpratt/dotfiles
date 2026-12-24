@@ -279,9 +279,26 @@ mirror_folder() {
     guarded_rsync "${target}" "${stamp_file}" -a --delete "${source}/"
 }
 
+##################################################################
+# Groups store .claude as _claude, so file managers show it
+##################################################################
+hide_names() {
+    local path
+    for path in "${1}"/_*; do
+        [ ! -e "${path}" ] || mv -nT "${path}" "${1}/.${path##*/_}" || return 1
+    done
+}
+
+show_names() {
+    local path
+    for path in "${1}"/.[!.]*; do
+        [ ! -e "${path}" ] || mv -nT "${path}" "${1}/_${path##*/.}" || return 1
+    done
+}
+
 mirror_group() {
     local name="${1}" target="${2}" stamp_file="${3}" path
-    local sources=() excludes=()
+    local sources=() excludes=() status
     for path in ${GROUP_EXCLUDES[${name}]:-}; do
         excludes+=("--exclude=${path}")
     done
@@ -292,7 +309,10 @@ mirror_group() {
         echo "Nothing to copy: ${GROUP_PATHS[${name}]} not found"
         return 2
     fi
+    hide_names "${target}" || return 1
     guarded_rsync "${target}" "${stamp_file}" -aR --no-specials --delete "${excludes[@]}" "${sources[@]}"
+    status=$?
+    show_names "${target}" && return "${status}"
 }
 
 ##################################################################
@@ -324,6 +344,9 @@ external_item() {
     if [ "${name}" = "Archive" ]; then
         guarded_rsync "${target}" "${stamp_file}" -a --ignore-existing --exclude='.*.partial' "${source}/"
         return
+    fi
+    if contains "${name}" "${PLAIN_GROUPS[@]}"; then
+        show_names "${source}" && show_names "${target}" || return 1
     fi
     mirror_folder "${source}" "${target}" "${stamp_file}"
 }
