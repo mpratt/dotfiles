@@ -106,6 +106,7 @@ alias serve-live="live-server --port=9930"
 
 # Custom aliases
 alias :q="exit"
+alias :Q="exit"
 alias lsoctal="stat -c '%a %n'"
 alias screenoff="xset dpms force off"
 alias regrep="grep -E -R -iH -n --color=auto"
