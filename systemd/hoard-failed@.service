@@ -1,0 +1,6 @@
+[Unit]
+Description=Tell me that %i failed
+
+[Service]
+Type=oneshot
+ExecStart=notify-send --urgency=critical --icon=dialog-error --app-name=hoard "hoard: %i failed" "Run hoard status, or journalctl --user -u %i, to see why."

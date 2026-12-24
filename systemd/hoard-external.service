@@ -1,5 +1,6 @@
 [Unit]
 Description=Copy the backup partition to the external drive
+OnFailure=hoard-failed@%N.service
 
 [Service]
 Type=oneshot
