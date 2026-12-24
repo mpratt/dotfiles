@@ -45,8 +45,8 @@ PROMPT_COMMAND=__exit_prompt_status
 function __path_append {
     [ -d "${1}" ] || return 0
     case ":${PATH}:" in
-        *":${1}:"*) ;;
-        *) PATH="${PATH}:${1}" ;;
+    *":${1}:"*) ;;
+    *) PATH="${PATH}:${1}" ;;
     esac
 }
 
@@ -67,14 +67,14 @@ done
 
 while IFS= read -r folder; do
     __path_append "${folder}"
-done < <(find "${HOME}/.bin/" -mindepth 1 \( -name '.*' -o -name '__pycache__' \) -prune -o -type d -print 2> /dev/null)
+done < <(find "${HOME}/.bin/" -mindepth 1 \( -name '.*' -o -name '__pycache__' \) -prune -o -type d -print 2>/dev/null)
 
 unset -f __path_append
 unset folder ruby_gem_folders
 
 # Allow root to use DISPLAY
-if [ -n "${DISPLAY:-}" ] && command -v xhost > /dev/null; then
-    xhost +SI:localuser:root &> /dev/null
+if [ -n "${DISPLAY:-}" ] && command -v xhost >/dev/null; then
+    xhost +SI:localuser:root &>/dev/null
 fi
 
 ####################################################################
