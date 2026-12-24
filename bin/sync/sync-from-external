@@ -7,7 +7,7 @@
 #set -e
 APPNAME=$(basename "${0}")
 VERSION="0.1"
-EXTERNALDRIVE="/mnt/storage"
+EXTERNALDRIVE="/run/media/$(whoami)/storage/$(cat /etc/hostname)/$(whoami)"
 SUPPORTEDFOLDERS=( 'Audio' 'Documents' 'Pictures' 'Downloads' 'Projects' 'Videos' 'Public' 'Games' )
 FOLDERS=()
 
