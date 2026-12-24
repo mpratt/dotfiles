@@ -28,6 +28,7 @@ git log -5 --no-merges --format='--- %h%n%B'
 - If the user named files or a topic, commit only that.
 - Otherwise, if something is already staged, commit only what is staged.
 - Otherwise, consider every change. Leave out anything clearly unrelated to the user's work, and say so at the end.
+- **Leave out new `.md` files** (untracked, or added during the session), such as plans, notes, summaries and reports, unless the user asked for them directly by name or topic, or staged them personally. A general "commit everything" does not count. Do not delete them or add them to `.gitignore`. Edits to `.md` files that are already tracked are committed as usual.
 
 From the last 5 commits, work out:
 
@@ -98,4 +99,4 @@ Check with `git log` and `git status`, then close with the real hashes:
 > - `a1b2c3d` feat: agregar exportación a CSV
 > - `d4e5f6a` fix: corregir total con descuento
 
-Mention anything left uncommitted and why.
+Mention anything left uncommitted and why. List every `.md` file left out by name, so the user can ask for it.
