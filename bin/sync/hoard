@@ -445,7 +445,7 @@ external_item() {
         return 1
     fi
     if [ "${name}" = "Archive" ]; then
-        guarded_rsync "${target}" "${stamp_file}" -a --ignore-existing --exclude='.*.partial' "${source}/"
+        mirror_folder "${source}" "${target}" "" --exclude='.*.partial'
         return
     fi
     if contains "${name}" "${PLAIN_GROUPS[@]}"; then
@@ -515,6 +515,23 @@ command_config() {
     check_names "${CONFIG_GROUPS[*]}" "$@" && require_local && sync_items config "$@"
 }
 
+delete_leftovers() {
+    local path leftovers=()
+    for path in "${EXTERNAL_ROOT}"/* "${EXTERNAL_ROOT}"/Home/*; do
+        [ -e "${path}" ] || [ -L "${path}" ] || continue
+        contains "${path##*/}" Secrets hoard.log && continue
+        [ -e "${LOCAL_ROOT}/${path#"${EXTERNAL_ROOT}/"}" ] || leftovers+=("${path}")
+    done
+    [ "${#leftovers[@]}" -gt 0 ] || return 0
+
+    echo "These are on the external drive but not on the backup partition:"
+    printf '    %s\n' "${leftovers[@]}"
+    confirm "Delete them?" || { fail "kept ${#leftovers[@]} leftovers on the external drive"; return 1; }
+    for path in "${leftovers[@]}"; do
+        rm -rf -- "${path}" && log "deleted ${path}"
+    done
+}
+
 command_external() {
     require_local && require_external || return 1
 
@@ -528,7 +545,8 @@ command_external() {
             fi
         done
         [ "${#ready[@]}" -gt 0 ] || { fail "nothing has been backed up yet"; return 1; }
-        set -- "${ready[@]}"
+        sync_items external "${ready[@]}" && delete_leftovers
+        return
     fi
     check_names "${EXTERNAL_ITEMS[*]}" "$@" && sync_items external "$@"
 }

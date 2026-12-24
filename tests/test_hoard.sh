@@ -107,9 +107,31 @@ refute "does not read the live folder" [ -e "${external_root}/Documents/newer" ]
 mkdir -p "${local_root}/Archive/projects" "${external_root}/Archive"
 echo new > "${local_root}/Archive/projects/new.zip"
 echo old > "${external_root}/Archive/old.zip"
-check "syncs the Archive" hoard external Archive
+refute "asks before deleting archives" hoard external Archive
+check "keeps archives without confirmation" [ -e "${external_root}/Archive/old.zip" ]
+check "mirrors the Archive" hoard external --yes Archive
 check "adds new archives" [ -e "${external_root}/Archive/projects/new.zip" ]
-check "never deletes archives" [ -e "${external_root}/Archive/old.zip" ]
+refute "deletes archives that are gone" [ -e "${external_root}/Archive/old.zip" ]
+echo another > "${local_root}/Archive/another.zip"
+hoard external Archive
+rm "${local_root}/Archive/another.zip"
+refute "asks before deleting even one archive" hoard external Archive
+check "keeps that archive" [ -e "${external_root}/Archive/another.zip" ]
+hoard external --yes
+mkdir -p "${external_root}/Gone" "${external_root}/Home/oldgroup" "${external_root}/Secrets"
+echo stale > "${external_root}/Gone/file"
+echo stale > "${external_root}/Home/oldgroup/file"
+echo bundle > "${external_root}/Secrets/bundle.gpg"
+check "leaves other folders alone when given names" hoard external --yes Documents
+check "kept them" [ -e "${external_root}/Gone/file" ]
+refute "asks before deleting folders the partition does not have" hoard external
+check "keeps them without confirmation" [ -e "${external_root}/Gone/file" ]
+check "mirrors everything" hoard external --yes
+refute "deletes folders the partition does not have" [ -e "${external_root}/Gone" ]
+refute "deletes groups the partition does not have" [ -e "${external_root}/Home/oldgroup" ]
+check "keeps the encrypted secrets" [ -e "${external_root}/Secrets/bundle.gpg" ]
+check "keeps the log" [ -e "${external_root}/hoard.log" ]
+check "keeps the stamps" [ -e "${external_root}/.hoard/Documents" ]
 rm "${world}/external/.mounted"
 refute "fails when unplugged" hoard external Documents
 
