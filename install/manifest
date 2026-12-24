@@ -30,4 +30,5 @@ link dolphin/png-to-jpg.desktop  .local/share/kio/servicemenus/png-to-jpg.deskto
 link dolphin/media-info.desktop  .local/share/kio/servicemenus/media-info.desktop
 
 link ssh/config.d                .ssh/config.d
+link ssh/ssh-agent.conf          .config/environment.d/ssh-agent.conf
 link fonts                       .fonts

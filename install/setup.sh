@@ -65,6 +65,12 @@ include_ssh_config() {
     printf '%s\n\n%s\n' "${include}" "${previous}" > "${config}"
 }
 
+enable_ssh_agent() {
+    if ! systemctl --user enable --now ssh-agent.socket; then
+        echo "Could not enable ssh-agent.socket, run: systemctl --user enable --now ssh-agent.socket" >&2
+    fi
+}
+
 while read -r mode source target; do
     source="${DOTFILES}/${source}"
     target="${HOME}/${target}"
@@ -85,6 +91,7 @@ while read -r mode source target; do
 done < <(grep -v -E '^\s*(#|$)' "${DOTFILES}/install/manifest")
 
 include_ssh_config
+enable_ssh_agent
 
 if command -v fc-cache > /dev/null; then
     echo "Running font cache..."

@@ -18,3 +18,7 @@ if [ -e "${HOME}/.ssh/config" ]; then
     echo "Removing the config.d Include from ${HOME}/.ssh/config"
     sed -i '\#^Include ~/\.ssh/config\.d/\*$#d' "${HOME}/.ssh/config"
 fi
+
+if ! systemctl --user disable ssh-agent.socket; then
+    echo "Could not disable ssh-agent.socket" >&2
+fi

@@ -4,6 +4,13 @@ set -uo pipefail
 # shellcheck source=tests/assert.sh
 source "$(dirname "${BASH_SOURCE[0]}")/assert.sh"
 
+stubs=$(make_temp_dir)
+export SYSTEMCTL_LOG="${stubs}/systemctl.log"
+# shellcheck disable=SC2016
+printf '#!/bin/bash\necho "$*" >> "${SYSTEMCTL_LOG}"\nexit "${SYSTEMCTL_EXIT:-0}"\n' > "${stubs}/systemctl"
+chmod +x "${stubs}/systemctl"
+export PATH="${stubs}:${PATH}"
+
 run_setup() {
     HOME="${1}" "${REPO}/install/setup.sh" > /dev/null 2>&1
 }
@@ -49,6 +56,21 @@ check "adds the Include only once" [ "$(grep -c '^Include ~/.ssh/config.d/\*$' "
 check "keeps the existing hosts" grep -qx "Host example" "${home}/.ssh/config"
 run_uninstall "${home}"
 refute "uninstall removes the Include" grep -q "config.d" "${home}/.ssh/config"
+
+echo "ssh agent"
+home=$(make_temp_dir)
+: > "${SYSTEMCTL_LOG}"
+run_setup "${home}"
+# shellcheck disable=SC2016
+check "points the login session at the agent socket" grep -qxF 'SSH_AUTH_SOCK=${XDG_RUNTIME_DIR}/ssh-agent.socket' "${home}/.config/environment.d/ssh-agent.conf"
+check "enables the agent socket" grep -qxF -- "--user enable --now ssh-agent.socket" "${SYSTEMCTL_LOG}"
+run_uninstall "${home}"
+check "uninstall disables the agent socket" grep -qxF -- "--user disable ssh-agent.socket" "${SYSTEMCTL_LOG}"
+home=$(make_temp_dir)
+export SYSTEMCTL_EXIT=1
+check "setup succeeds without a user session" run_setup "${home}"
+check "uninstall succeeds without a user session" run_uninstall "${home}"
+unset SYSTEMCTL_EXIT
 
 echo "uninstall"
 home=$(make_temp_dir)
