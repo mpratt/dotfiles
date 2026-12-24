@@ -3,7 +3,7 @@
 #  Keeps the current state of my important folders on the backup
 #  partition, and copies that to the external drive.
 #
-#  Live folders -> /mnt/backup/<user> -> external/<host>/<user>
+#  Live folders -> /mnt/backup/<host>/<user> -> external/<host>/<user>
 #
 #  Requires: rsync, tar, gpg, flock, python3, dialog (only for the menu)
 #  Author Michael Pratt
@@ -20,7 +20,7 @@ EXTERNAL_MOUNT="${HOARD_EXTERNAL_MOUNT:-/run/media/${USERNAME}/storage}"
 ETC_DIR="${HOARD_ETC:-/etc}"
 MAX_DELETIONS="${HOARD_MAX_DELETIONS:-500}"
 
-LOCAL_ROOT="${LOCAL_MOUNT}/${USERNAME}"
+LOCAL_ROOT="${LOCAL_MOUNT}/${HOST}/${USERNAME}"
 EXTERNAL_ROOT="${EXTERNAL_MOUNT}/${HOST}/${USERNAME}"
 ARCHIVE="${LOCAL_ROOT}/Archive"
 STATE_DIR="${XDG_STATE_HOME:-${HOME}/.local/state}/hoard"

@@ -11,7 +11,7 @@ new_world() {
     world=$(make_temp_dir)
     home="${world}/home"
     data="${world}/data"
-    local_root="${world}/backup/${user}"
+    local_root="${world}/backup/${host}/${user}"
     external_root="${world}/external/${host}/${user}"
     mkdir -p "${home}" "${data}/Documents" "${data}/Projects/acme/site" "${world}/bin" "${local_root}" "${world}/external"
     touch "${world}/backup/.mounted" "${world}/external/.mounted"
