@@ -320,6 +320,21 @@ echo .app > "${groups}/Documents"
 hoard config all
 refute "does not take over the name of a folder" [ -e "${local_root}/Home/Documents" ]
 
+echo "hoard status after the external is wiped"
+new_world
+hoard sync Documents
+hoard external Documents
+rm "${world}/external/.mounted"
+hoard status
+check "remembers the copy while unplugged" grep -qE "^Documents .* same$" "${world}/output"
+rm -r "${world}/external/${host}"
+touch "${world}/external/.mounted"
+hoard status
+check "forgets copies that are gone" grep -qE "^Documents .* never +backup partition$" "${world}/output"
+rm "${world}/external/.mounted"
+hoard status
+check "still knows they are gone once unplugged" grep -qE "^Documents .* never +backup partition$" "${world}/output"
+
 echo "hoard links"
 new_world
 groups="${home}/.config/hoard/groups"

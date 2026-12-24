@@ -209,8 +209,9 @@ local_stamp() {
 }
 
 remember_external() {
-    if mountpoint -q "${EXTERNAL_MOUNT}" && [ -d "${EXTERNAL_ROOT}/.hoard" ]; then
+    if mountpoint -q "${EXTERNAL_MOUNT}"; then
         mkdir -p "${SEEN_DIR}"
+        rm -f "${SEEN_DIR:?}/"*
         cp "${EXTERNAL_ROOT}/.hoard/"* "${SEEN_DIR}/" 2> /dev/null
     fi
     return 0
