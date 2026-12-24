@@ -32,7 +32,7 @@ valuable than any amount of polish on individual fields.
 
 | Input | Default | Notes |
 |---|---|---|
-| folder | current directory | Contains one or more git repos |
+| folder | `~/Projects/cereza` | Contains one or more git repos |
 | days | 7 | Any range: `--days 15`, `--days 30` |
 | area | 1 | PRQ area id for the export |
 | token | `$PRQ_TOKEN` | See resolution order below |

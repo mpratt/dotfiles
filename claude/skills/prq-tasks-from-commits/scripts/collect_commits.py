@@ -31,7 +31,7 @@ NOISE_SUFFIXES = (
 NOISE_DIRS = ("node_modules/", "vendor/", "dist/", "build/", ".min.js", ".min.css")
 
 
-def find_repos(root, max_depth=3):
+def find_repos(root, max_depth=4):
     """Find git repos at or below root. Does not descend into a repo once found."""
     root = os.path.abspath(root)
     if not os.path.isdir(root):
@@ -196,7 +196,8 @@ def collect_repo(repo, cutoff, date_basis="author", author=None,
 
 def main():
     ap = argparse.ArgumentParser(description="Collect recent commits from repos in a folder.")
-    ap.add_argument("folder", nargs="?", default=".", help="Folder containing repos (default: cwd)")
+    ap.add_argument("folder", nargs="?", default=os.path.expanduser("~/Projects/cereza"),
+                    help="Folder containing repos (default: ~/Projects/cereza)")
     ap.add_argument("--days", type=int, default=7, help="How many days back (default: 7)")
     ap.add_argument("--author", help="Filter by author name or email substring")
     ap.add_argument("--branch-scope", choices=["all", "current"], default="all",
@@ -217,7 +218,7 @@ def main():
     if not repos:
         sys.exit(f"No git repositories found under {os.path.abspath(args.folder)}")
 
-    out_repos, total = [], 0
+    out_repos, total, seen = [], 0, set()
     stale = []
     for repo in repos:
         remote = {"fetched": False, "reason": "skipped (--no-fetch)"} if args.no_fetch \
@@ -231,6 +232,8 @@ def main():
 
         commits = collect_repo(repo, cutoff, args.date_basis, args.author,
                                args.branch_scope, args.max_files, unpushed)
+        commits = [commit for commit in commits if commit["sha"] not in seen]
+        seen.update(commit["sha"] for commit in commits)
         total += len(commits)
         out_repos.append({
             "name": os.path.basename(repo),
