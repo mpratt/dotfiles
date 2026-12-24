@@ -18,6 +18,8 @@ new_world() {
     echo one > "${data}/Documents/one"
     echo code > "${data}/Projects/acme/site/index"
     ln -s "${data}/Documents" "${home}/Documents"
+    mkdir -p "${home}/.config/hoard"
+    cp -R "${REPO}/hoard/groups" "${home}/.config/hoard/groups"
     ln -s "${data}/Projects" "${home}/Projects"
     # shellcheck disable=SC2016 # expands when the fake runs
     printf '#!/bin/bash\n[ -e "${@: -1}/.mounted" ]\n' > "${world}/bin/mountpoint"
@@ -272,6 +274,51 @@ bundle=$(find "${external_root}/Secrets" -name '*.tar.gpg')
 decrypted=$(GNUPGHOME="${home}/.gnupg" "${real_gpg}" --batch --pinentry-mode loopback --passphrase test -d "${bundle}" 2> /dev/null | tar xO Secrets/ssh/_ssh/id)
 check "can be decrypted" [ "${decrypted}" = "key" ]
 GNUPGHOME="${home}/.gnupg" gpgconf --kill gpg-agent
+
+echo "hoard group files"
+new_world
+groups="${home}/.config/hoard/groups"
+mkdir -p "${home}/.app/cache" "${home}/.config/vault" "${home}/my notes" "${home}/.dotfiles"
+echo setting > "${home}/.app/rc"
+echo junk > "${home}/.app/cache/junk"
+echo key > "${home}/.config/vault/key"
+echo note > "${home}/my notes/note"
+echo script > "${home}/.dotfiles/script"
+hoard config config
+check "copies a folder no group calls secret" [ -e "${local_root}/Home/config/_config/vault/key" ]
+printf '# my app\n\n.app/\n!.app/cache\nmy notes\n.missing\n' > "${groups}/app"
+printf 'secrets\n.config/vault\n' > "${groups}/vault"
+check "copies a new group" hoard config app
+check "includes its paths" [ -e "${local_root}/Home/app/_app/rc" ]
+check "includes paths with spaces" [ -e "${local_root}/Home/app/my notes/note" ]
+refute "leaves out what it excludes" [ -e "${local_root}/Home/app/_app/cache" ]
+check "mentions paths that do not exist" grep -q "\.missing" "${world}/output"
+hoard status
+check "shows new groups in status" grep -q "^app " "${world}/output"
+hoard config config vault dotfiles
+check "stores new secret groups under Secrets" [ -e "${local_root}/Secrets/vault/_config/vault/key" ]
+refute "removes from plain groups what became secret" [ -e "${local_root}/Home/config/_config/vault" ]
+check "copies the dotfiles" [ -e "${local_root}/Home/dotfiles/_dotfiles/script" ]
+check "sends new plain groups to the external" hoard external app
+refute "refuses to send new secret groups in plain" hoard external vault
+rm "${groups}/app"
+check "ignores a removed group" hoard config vault
+check "keeps the copy of a removed group" [ -e "${local_root}/Home/app/_app/rc" ]
+ln -s "${home}/.dotfiles" "${home}/.linked"
+echo .linked > "${groups}/linked"
+hoard config linked
+check "warns that only a link is copied" grep -q "\.linked is a link" "${world}/output"
+for bad in /etc ../outside .config/../../outside '.app*' _app '!.app' ''; do
+    printf '%s\n' "${bad}" > "${groups}/bad"
+    refute "rejects a group with '${bad}'" hoard config bad
+done
+refute "reports a broken group with all" hoard config all
+check "still copies the other groups" grep -q "config vault ok" "${world}/state/hoard/hoard.log"
+check "still syncs folders" hoard sync Documents
+rm "${groups}/bad"
+echo .app > "${groups}/Documents"
+hoard config all
+refute "does not take over the name of a folder" [ -e "${local_root}/Home/Documents" ]
 
 echo "hoard visible names"
 new_world

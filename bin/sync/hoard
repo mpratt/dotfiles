@@ -26,30 +26,16 @@ ARCHIVE="${LOCAL_ROOT}/Archive"
 STATE_DIR="${XDG_STATE_HOME:-${HOME}/.local/state}/hoard"
 LOG_FILE="${STATE_DIR}/hoard.log"
 SEEN_DIR="${STATE_DIR}/external-seen"
+GROUPS_DIR="${HOME}/.config/hoard/groups"
 
 FOLDERS=('Audio' 'Documents' 'Downloads' 'Pictures' 'Projects' 'Public' 'Videos')
-PLAIN_GROUPS=('claude' 'config' 'desktop' 'shell')
-SECRET_GROUPS=('aws' 'ssh' 'gnupg' 'wallet' 'firefox' 'tokens')
-CONFIG_GROUPS=("${PLAIN_GROUPS[@]}" "${SECRET_GROUPS[@]}")
-EXTERNAL_ITEMS=("${FOLDERS[@]}" "${PLAIN_GROUPS[@]}" 'Archive')
-STATUS_ITEMS=("${FOLDERS[@]}" 'Archive' "${CONFIG_GROUPS[@]}")
-
-declare -A GROUP_PATHS=(
-    [claude]='.claude'
-    [config]='.config'
-    [desktop]='.local/share/applications .local/share/icons .local/share/kio .local/share/user-places.xbel .local/share/zoxide'
-    [shell]='.bash_history'
-    [aws]='.aws'
-    [ssh]='.ssh'
-    [gnupg]='.gnupg'
-    [wallet]='.local/share/kwalletd'
-    [firefox]='.config/mozilla'
-    [tokens]='.claude.json .config/prq .config/rclone .config/signond .config/libaccounts-glib'
-)
-declare -A GROUP_EXCLUDES=(
-    [claude]='/.claude/.credentials.json /.claude/cache /.claude/debug /.claude/downloads /.claude/paste-cache /.claude/session-env /.claude/shell-snapshots'
-    [config]='/.config/google-chrome /.config/chromium /.config/Claude /.config/yarn /.config/mozilla /.config/prq /.config/rclone /.config/signond /.config/libaccounts-glib'
-)
+PLAIN_GROUPS=()
+SECRET_GROUPS=()
+CONFIG_GROUPS=()
+EXTERNAL_ITEMS=()
+STATUS_ITEMS=()
+BROKEN_GROUPS=()
+declare -A GROUP_PATHS GROUP_EXCLUDES
 
 ASSUME_YES=0
 PLACE=""
@@ -57,6 +43,7 @@ SUMMARY=""
 WORK_DIR=""
 
 usage() {
+    load_groups
     cat << USAGE
 ${APPNAME} - keeps my important folders backed up
 
@@ -80,6 +67,7 @@ Usage: ${APPNAME} [COMMAND] [OPTIONS]
 Folders:        ${FOLDERS[*]}
 Config groups:  ${PLAIN_GROUPS[*]}
 Secret groups:  ${SECRET_GROUPS[*]}
+Group files:    ${GROUPS_DIR}
 Log:            ${LOG_FILE}
 USAGE
 }
@@ -92,6 +80,52 @@ fail() {
     echo "Error: ${*}" >&2
     log "ERROR ${*}"
     return 1
+}
+
+##################################################################
+# Groups: one file each, named after the group. A line is a path
+# relative to home, !path leaves something out, and secret keeps the
+# group away from the external drive unless it is encrypted
+##################################################################
+load_group() {
+    local file="${1}" name line secret=0 paths="" excludes=""
+    name=$(basename "${file}")
+    if ! [[ "${name}" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || contains "${name}" "${FOLDERS[@]}" Archive all; then
+        fail "${file}: a group cannot have this name"
+        return 1
+    fi
+
+    while read -r line || [ -n "${line}" ]; do
+        case "${line}" in
+            "" | "#"*) ;;
+            [sS][eE][cC][rR][eE][tT] | [sS][eE][cC][rR][eE][tT][sS]) secret=1 ;;
+            "!"*) excludes+="/${line#!}"$'\n' ;;
+            /* | _* | *[*?[\\]* | .. | ../* | */.. | */../* | . | ./*)
+                fail "${file}: ${line} has to be an exact path inside ${HOME}, without a leading / or _"
+                return 1
+                ;;
+            *) paths+="${line%/}"$'\n' ;;
+        esac
+    done < "${file}"
+    [ -n "${paths}" ] || { fail "${file}: has no paths"; return 1; }
+
+    GROUP_PATHS[${name}]="${paths%$'\n'}"
+    GROUP_EXCLUDES[${name}]="${excludes%$'\n'}"
+    if [ "${secret}" -eq 1 ]; then SECRET_GROUPS+=("${name}"); else PLAIN_GROUPS+=("${name}"); fi
+}
+
+load_groups() {
+    local file
+    PLAIN_GROUPS=()
+    SECRET_GROUPS=()
+    BROKEN_GROUPS=()
+    for file in "${GROUPS_DIR}"/*; do
+        [ -e "${file}" ] || continue
+        load_group "${file}" || BROKEN_GROUPS+=("$(basename "${file}")")
+    done
+    CONFIG_GROUPS=("${PLAIN_GROUPS[@]}" "${SECRET_GROUPS[@]}")
+    EXTERNAL_ITEMS=("${FOLDERS[@]}" "${PLAIN_GROUPS[@]}" 'Archive')
+    STATUS_ITEMS=("${FOLDERS[@]}" 'Archive' "${CONFIG_GROUPS[@]}")
 }
 
 copy_log() {
@@ -298,19 +332,30 @@ show_names() {
 
 mirror_group() {
     local name="${1}" target="${2}" stamp_file="${3}" path
-    local sources=() excludes=() status
-    for path in ${GROUP_EXCLUDES[${name}]:-}; do
-        excludes+=("--exclude=${path}")
-    done
-    for path in ${GROUP_PATHS[${name}]}; do
-        [ -e "${HOME}/${path}" ] && sources+=("${HOME}/./${path}")
-    done
-    if [ "${#sources[@]}" -eq 0 ]; then
-        echo "Nothing to copy: ${GROUP_PATHS[${name}]} not found"
-        return 2
+    local sources=() excludes=() secret status
+    while IFS= read -r path; do
+        [ -z "${path}" ] || excludes+=("--exclude=${path}")
+    done <<< "${GROUP_EXCLUDES[${name}]}"
+    if contains "${name}" "${PLAIN_GROUPS[@]}"; then
+        for secret in "${SECRET_GROUPS[@]}"; do
+            while IFS= read -r path; do
+                excludes+=("--exclude=/${path}")
+            done <<< "${GROUP_PATHS[${secret}]}"
+        done
     fi
+    while IFS= read -r path; do
+        if [ -L "${HOME}/${path}" ]; then
+            echo "${path} is a link to $(readlink "${HOME}/${path}"), only the link is copied"
+        elif [ ! -e "${HOME}/${path}" ]; then
+            echo "${path} does not exist, skipping it"
+            continue
+        fi
+        sources+=("${HOME}/./${path}")
+    done <<< "${GROUP_PATHS[${name}]}"
+    [ "${#sources[@]}" -gt 0 ] || return 2
+
     hide_names "${target}" || return 1
-    guarded_rsync "${target}" "${stamp_file}" -aR --no-specials --delete "${excludes[@]}" "${sources[@]}"
+    guarded_rsync "${target}" "${stamp_file}" -aR --no-specials --delete --delete-excluded "${excludes[@]}" "${sources[@]}"
     status=$?
     show_names "${target}" && return "${status}"
 }
@@ -405,7 +450,10 @@ command_config() {
         fail "choose groups or 'all': ${CONFIG_GROUPS[*]}"
         return 1
     fi
-    [ "${*}" = "all" ] && set -- "${CONFIG_GROUPS[@]}"
+    if [ "${*}" = "all" ]; then
+        require_local && sync_items config "${CONFIG_GROUPS[@]}" && [ "${#BROKEN_GROUPS[@]}" -eq 0 ]
+        return
+    fi
     check_names "${CONFIG_GROUPS[*]}" "$@" && require_local && sync_items config "$@"
 }
 
@@ -717,6 +765,7 @@ command_menu() {
 ##################################################################
 main() {
     local command="" arguments=()
+    mkdir -p "${STATE_DIR}" || return 1
     while [ "$#" -gt 0 ]; do
         case "${1}" in
             -y | --yes) ASSUME_YES=1 ;;
@@ -737,7 +786,6 @@ main() {
         return 1
     fi
 
-    mkdir -p "${STATE_DIR}" || return 1
     [ -s "${LOG_FILE}" ] || cp "${LOCAL_ROOT}/hoard.log" "${LOG_FILE}" 2> /dev/null
     if ! contains "${command}" status duplicates; then
         exec 9> "${STATE_DIR}/lock"
@@ -746,6 +794,7 @@ main() {
             return 1
         fi
     fi
+    load_groups
     WORK_DIR=$(mktemp -d) || return 1
     trap 'rm -rf "${WORK_DIR}"' EXIT
     "command_${command}" "${arguments[@]}"

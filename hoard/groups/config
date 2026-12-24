@@ -1,0 +1,5 @@
+.config
+!.config/google-chrome
+!.config/chromium
+!.config/Claude
+!.config/yarn

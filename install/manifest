@@ -36,3 +36,15 @@ link fonts                       .fonts
 link systemd/hoard-failed@.service  .config/systemd/user/hoard-failed@.service
 link systemd/hoard-local.service    .config/systemd/user/hoard-local.service
 link systemd/hoard-local.timer      .config/systemd/user/hoard-local.timer
+
+link hoard/groups/aws         .config/hoard/groups/aws
+link hoard/groups/claude      .config/hoard/groups/claude
+link hoard/groups/config      .config/hoard/groups/config
+link hoard/groups/desktop     .config/hoard/groups/desktop
+link hoard/groups/dotfiles    .config/hoard/groups/dotfiles
+link hoard/groups/firefox     .config/hoard/groups/firefox
+link hoard/groups/gnupg       .config/hoard/groups/gnupg
+link hoard/groups/shell       .config/hoard/groups/shell
+link hoard/groups/ssh         .config/hoard/groups/ssh
+link hoard/groups/tokens      .config/hoard/groups/tokens
+link hoard/groups/wallet      .config/hoard/groups/wallet

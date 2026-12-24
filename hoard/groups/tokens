@@ -1,0 +1,6 @@
+secret
+.claude.json
+.config/prq
+.config/rclone
+.config/signond
+.config/libaccounts-glib

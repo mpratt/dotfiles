@@ -29,6 +29,20 @@ and the external drive is only copied on demand with `hoard external`. To turn t
 systemctl --user enable --now hoard-local.timer
 ```
 
+Home config is copied on demand with `hoard config`, in groups. Each file in `~/.config/hoard/groups/`
+is a group, named after the file:
+
+```
+# ~/.config/hoard/groups/app
+secret
+.app
+!.app/cache
+```
+
+A line is a path inside home and `!` leaves something out. With `secret` the group only reaches the
+external drive encrypted, through `hoard secrets`, and no other group copies its files. The groups in
+this repo are linked by `make setup`; files created only in `~/.config` stay private.
+
 ## Uninstall
 
 To uninstall you can run:

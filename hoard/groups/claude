@@ -1,0 +1,8 @@
+.claude
+!.claude/.credentials.json
+!.claude/cache
+!.claude/debug
+!.claude/downloads
+!.claude/paste-cache
+!.claude/session-env
+!.claude/shell-snapshots
