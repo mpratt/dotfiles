@@ -110,7 +110,6 @@ check "adds new archives" [ -e "${external_root}/Archive/projects/new.zip" ]
 check "never deletes archives" [ -e "${external_root}/Archive/old.zip" ]
 rm "${world}/external/.mounted"
 refute "fails when unplugged" hoard external Documents
-check "skips quietly when scheduled" hoard external --scheduled
 
 echo "hoard status"
 new_world

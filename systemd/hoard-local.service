@@ -6,4 +6,4 @@ OnFailure=hoard-failed@%N.service
 Type=oneshot
 Nice=10
 IOSchedulingClass=idle
-ExecStart=%h/.bin/sync/hoard sync --scheduled
+ExecStart=%h/.bin/sync/hoard sync

@@ -36,5 +36,3 @@ link fonts                       .fonts
 link systemd/hoard-failed@.service  .config/systemd/user/hoard-failed@.service
 link systemd/hoard-local.service    .config/systemd/user/hoard-local.service
 link systemd/hoard-local.timer      .config/systemd/user/hoard-local.timer
-link systemd/hoard-external.service .config/systemd/user/hoard-external.service
-link systemd/hoard-external.timer   .config/systemd/user/hoard-external.timer

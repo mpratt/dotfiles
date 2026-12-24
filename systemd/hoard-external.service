@@ -1,9 +1,0 @@
-[Unit]
-Description=Copy the backup partition to the external drive
-OnFailure=hoard-failed@%N.service
-
-[Service]
-Type=oneshot
-Nice=10
-IOSchedulingClass=idle
-ExecStart=%h/.bin/sync/hoard external --scheduled

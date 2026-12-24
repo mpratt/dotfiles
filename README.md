@@ -22,10 +22,11 @@ Neovim setup, etc etc. To add a new file, put it in the repo and add a line to t
 ## Backups
 
 `hoard` mirrors my important folders to `/mnt/backup`, and from there to the external drive.
-Run it alone for a menu, or see `hoard --help`. Its timers are installed but off. To turn them on:
+Run it alone for a menu, or see `hoard --help`. Its daily timer for `/mnt/backup` is installed but off,
+and the external drive is only copied on demand with `hoard external`. To turn the timer on:
 
 ```sh
-systemctl --user enable --now hoard-local.timer hoard-external.timer
+systemctl --user enable --now hoard-local.timer
 ```
 
 ## Uninstall

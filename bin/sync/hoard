@@ -52,7 +52,6 @@ declare -A GROUP_EXCLUDES=(
 )
 
 ASSUME_YES=0
-SCHEDULED=0
 PLACE=""
 SUMMARY=""
 WORK_DIR=""
@@ -76,7 +75,6 @@ Usage: ${APPNAME} [COMMAND] [OPTIONS]
 
     --as PLACE           For add: databases, system, other or projects/CLIENT
     -y | --yes           Accept deletions and removals without asking
-    --scheduled          Used by the timers: do nothing if the external is unplugged
     -h | --help          Show this help
 
 Folders:        ${FOLDERS[*]}
@@ -389,10 +387,6 @@ command_config() {
 }
 
 command_external() {
-    if [ "${SCHEDULED}" -eq 1 ] && ! mountpoint -q "${EXTERNAL_MOUNT}"; then
-        log "external skipped, drive unplugged"
-        return 0
-    fi
     require_local && require_external || return 1
 
     local name ready=()
@@ -703,7 +697,6 @@ main() {
     while [ "$#" -gt 0 ]; do
         case "${1}" in
             -y | --yes) ASSUME_YES=1 ;;
-            --scheduled) SCHEDULED=1 ;;
             --as)
                 [ "$#" -gt 1 ] || { echo "--as needs a place" >&2; return 1; }
                 PLACE="${2}"
