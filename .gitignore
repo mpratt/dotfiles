@@ -9,3 +9,4 @@
 *.mp4
 .uuid
 tags
+!/claude/CLAUDE.md

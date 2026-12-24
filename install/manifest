@@ -13,6 +13,11 @@ link git/gitignore_global        .gitignore_global
 copy git/gitk                    .gitk
 link git/gitmessage              .gitmessage
 
+link claude/CLAUDE.md            .claude/CLAUDE.md
+link claude/settings.json        .claude/settings.json
+link claude/skills/commit        .claude/skills/commit
+link claude/skills/prq-tasks-from-commits .claude/skills/prq-tasks-from-commits
+
 link alacritty/alacritty.toml    .config/alacritty/alacritty.toml
 link starship/starship.toml      .config/starship.toml
 link vifm/vifmrc                 .config/vifm/vifmrc

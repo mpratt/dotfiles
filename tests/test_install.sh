@@ -20,6 +20,7 @@ echo "setup on an empty home"
 home=$(make_temp_dir)
 check "setup succeeds" run_setup "${home}"
 while read -r mode source target; do
+    refute "git does not ignore ${source}" git -C "${REPO}" check-ignore -q "${source}"
     case "${mode}" in
         link) check "links ~/${target}" [ "$(readlink "${home}/${target}")" = "${REPO}/${source}" ] ;;
         copy) check "copies ~/${target}" cmp -s "${REPO}/${source}" "${home}/${target}" ;;
