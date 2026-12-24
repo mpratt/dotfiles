@@ -342,4 +342,43 @@ rm "${data}/Documents/one"
 hoard sync Documents
 check "logs failures" grep -q "sync Documents FAILED" "${world}/state/hoard/hoard.log"
 
+echo "hoard log details"
+new_world
+log_file="${world}/state/hoard/hoard.log"
+mkdir -p "${data}/Documents/node_modules" "${home}/.ssh"
+touch "${data}/Documents/node_modules/dependency"
+echo gone > "${data}/Documents/gone é"
+echo key > "${home}/.ssh/private-name"
+echo key > "${home}/.ssh/config"
+hoard sync Documents
+check "logs how much was copied" grep -q "sync Documents ok (.*), copied 3 files (.*), deleted 0" "${log_file}"
+check "copies the log to the partition" cmp -s "${log_file}" "${local_root}/hoard.log"
+refute "does not create folders on a drive it never wrote to" [ -e "${external_root}" ]
+rm -r "${data}/Documents/gone é" "${data}/Documents/node_modules"
+hoard sync Documents
+check "logs the names of deleted files" grep -qF "deleted ${local_root}/Documents/gone é" "${log_file}"
+refute "leaves dependency folders out of the names" grep -q "deleted .*node_modules" "${log_file}"
+check "counts every deletion" grep -q "sync Documents ok (.*), deleted 3" "${log_file}"
+hoard status
+refute "leaves deleted names out of status" grep -q "deleted ${local_root}" "${world}/output"
+hoard external Documents
+check "copies the log to the external" cmp -s "${log_file}" "${external_root}/hoard.log"
+hoard config ssh
+rm "${home}/.ssh/private-name"
+hoard config ssh
+check "counts deleted secrets" grep -q "config ssh ok (.*), deleted 1" "${log_file}"
+refute "keeps the names of secrets out of the log" grep -q "private-name" "${log_file}"
+if [ "$(id -u)" -ne 0 ]; then
+    echo locked > "${data}/Documents/locked"
+    chmod 000 "${data}/Documents/locked"
+    rm "${data}/Documents/one"
+    refute "fails on an unreadable file" hoard sync Documents
+    check "logs why rsync failed" grep -q "rsync: .*locked.*Permission denied" "${log_file}"
+    check "logs only deletions that happened" [ "$([ -e "${local_root}/Documents/one" ] && echo kept || echo gone)" = "$(grep -q "deleted ${local_root}/Documents/one$" "${log_file}" && echo gone || echo kept)" ]
+fi
+rm "${log_file}"
+hoard sync Nonsense
+check "recovers a lost log from the partition" grep -q "config ssh ok" "${log_file}"
+check "keeps the recovered history on the partition" grep -q "config ssh ok" "${local_root}/hoard.log"
+
 finish

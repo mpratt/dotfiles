@@ -54,6 +54,7 @@ declare -A GROUP_EXCLUDES=(
 ASSUME_YES=0
 SCHEDULED=0
 PLACE=""
+SUMMARY=""
 WORK_DIR=""
 
 usage() {
@@ -93,6 +94,16 @@ fail() {
     echo "Error: ${*}" >&2
     log "ERROR ${*}"
     return 1
+}
+
+copy_log() {
+    [ -s "${LOG_FILE}" ] || return
+    if mountpoint -q "${LOCAL_MOUNT}" && [ -d "${LOCAL_ROOT}" ]; then
+        cp "${LOG_FILE}" "${LOCAL_ROOT}/hoard.log"
+    fi
+    if mountpoint -q "${EXTERNAL_MOUNT}" && [ -d "${EXTERNAL_ROOT}/.hoard" ]; then
+        cp "${LOG_FILE}" "${EXTERNAL_ROOT}/hoard.log"
+    fi
 }
 
 confirm() {
@@ -191,17 +202,38 @@ age() {
     fi
 }
 
+DEPENDENCIES='(^|/)(node_modules|vendor|\.venv|\.git)/'
+
+log_transfer() {
+    local target="${1}" gone="${2}" transfer="${3}" name deleted=0 copied
+    while IFS= read -r name; do
+        if [ -e "${target}/${name}" ] || [ -L "${target}/${name}" ]; then
+            continue
+        fi
+        deleted=$((deleted + 1))
+        if [[ "${target}" != */Secrets/* ]] && ! [[ "${name}" =~ ${DEPENDENCIES} ]]; then
+            log "deleted ${target}/${name}"
+        fi
+    done < "${gone}"
+
+    sed -n 's/^[^ ]* [^ ]* \[[0-9]*\] \(rsync: .*\)/\1/p' "${transfer}" | while IFS= read -r name; do
+        log "${name}"
+    done
+    copied=$(awk '$4 ~ /^>f/ { files++; bytes += $5 } END { printf "%d %.0f", files, bytes }' "${transfer}")
+    SUMMARY=", copied ${copied% *} files ($(numfmt --to=iec "${copied#* }")), deleted ${deleted}"
+}
+
 ##################################################################
 # rsync with a dry run first: checks free space and deletions
 ##################################################################
 guarded_rsync() {
     local target="${1}" stamp_file="${2}"
     shift 2
-    local plan="${WORK_DIR}/plan" needed available deletions allowed="${MAX_DELETIONS}" status
+    local plan="${WORK_DIR}/plan" gone="${WORK_DIR}/gone" transfer="${WORK_DIR}/transfer" needed available deletions allowed="${MAX_DELETIONS}" status
     local progress=()
 
     mkdir -p "${target}" || return 1
-    LC_ALL=C rsync "$@" --dry-run --stats --out-format='%i %n' "${target}/" > "${plan}"
+    LC_ALL=C rsync "$@" --dry-run --8-bit-output --stats --out-format='%i %n' "${target}/" > "${plan}"
     status=$?
     if [ "${status}" -ne 0 ] && [ "${status}" -ne 24 ]; then
         fail "rsync could not compare with ${target} (code ${status})"
@@ -215,11 +247,12 @@ guarded_rsync() {
         return 1
     fi
 
-    deletions=$(grep '^\*deleting' "${plan}" | grep -cvE '(^\*deleting +|/)(node_modules|vendor|\.venv|\.git)/')
+    sed -n 's/^\*deleting *//p' "${plan}" > "${gone}"
+    deletions=$(grep -cvE "${DEPENDENCIES}" "${gone}")
     [ -e "${stamp_file}" ] || allowed=0
     if [ "${deletions}" -gt "${allowed}" ]; then
         echo "This would delete ${deletions} files or folders from ${target}, for example:"
-        grep '^\*deleting' "${plan}" | head -n 5 | sed 's/^\*deleting */    /'
+        head -n 5 "${gone}" | sed 's/^/    /'
         if ! confirm "Delete them?"; then
             fail "stopped before deleting ${deletions} entries from ${target}"
             return 1
@@ -227,8 +260,10 @@ guarded_rsync() {
     fi
 
     [ -t 1 ] && progress=(--info=progress2)
-    rsync "$@" "${progress[@]}" "${target}/"
+    rm -f "${transfer}"
+    rsync "$@" "${progress[@]}" --log-file="${transfer}" --log-file-format='%i %l %n' "${target}/"
     status=$?
+    log_transfer "${target}" "${gone}" "${transfer}"
     [ "${status}" -eq 0 ] || [ "${status}" -eq 24 ]
 }
 
@@ -302,6 +337,7 @@ sync_items() {
         echo "** ${command} ${name}"
         started=$(date +%s)
         stamp="${started}"
+        SUMMARY=""
         [ "${command}" = "external" ] && stamp=$(local_stamp "${name}")
         "${command}_item" "${name}"
         status=$?
@@ -313,9 +349,9 @@ sync_items() {
             else
                 write_stamp "${LOCAL_ROOT}/.hoard/${name}" "${stamp}"
             fi
-            log "${command} ${name} ok ($(($(date +%s) - started))s)"
+            log "${command} ${name} ok ($(($(date +%s) - started))s)${SUMMARY}"
         else
-            log "${command} ${name} FAILED"
+            log "${command} ${name} FAILED${SUMMARY}"
             failures=$((failures + 1))
         fi
     done
@@ -401,7 +437,7 @@ command_status() {
     mountpoint -q "${EXTERNAL_MOUNT}" || echo "The external drive is unplugged: showing what it held when last seen."
     if [ -s "${LOG_FILE}" ]; then
         echo "Latest log entries:"
-        tail -n 5 "${LOG_FILE}" | sed 's/^/    /'
+        grep -vE '^.{19} deleted ' "${LOG_FILE}" | tail -n 5 | sed 's/^/    /'
     fi
 }
 
@@ -686,6 +722,7 @@ main() {
     fi
 
     mkdir -p "${STATE_DIR}" || return 1
+    [ -s "${LOG_FILE}" ] || cp "${LOCAL_ROOT}/hoard.log" "${LOG_FILE}" 2> /dev/null
     if ! contains "${command}" status duplicates; then
         exec 9> "${STATE_DIR}/lock"
         if ! flock -n 9; then
@@ -696,6 +733,9 @@ main() {
     WORK_DIR=$(mktemp -d) || return 1
     trap 'rm -rf "${WORK_DIR}"' EXIT
     "command_${command}" "${arguments[@]}"
+    local status=$?
+    contains "${command}" status duplicates || copy_log
+    return "${status}"
 }
 
 main "$@"
