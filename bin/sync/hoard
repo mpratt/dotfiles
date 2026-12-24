@@ -40,6 +40,7 @@ declare -A GROUP_PATHS GROUP_EXCLUDES
 ASSUME_YES=0
 PLACE=""
 SUMMARY=""
+LINK_FILTERS=()
 WORK_DIR=""
 
 usage() {
@@ -299,6 +300,58 @@ guarded_rsync() {
     [ "${status}" -eq 0 ] || [ "${status}" -eq 24 ]
 }
 
+##################################################################
+# Copies hold the real files behind links, except for broken links,
+# loops and links that reach a secret group
+##################################################################
+reaches_secret() {
+    local group path secret
+    for group in "${SECRET_GROUPS[@]}"; do
+        while IFS= read -r path; do
+            secret=$(readlink -m "${HOME}/${path}")
+            [[ "${1}/" == "${secret}/"* || "${secret}/" == "${1}/"* ]] && return 0
+        done <<< "${GROUP_PATHS[${group}]}"
+    done
+    return 1
+}
+
+loops() {
+    local target="${1}" place
+    shift
+    for place in "$@"; do
+        [[ "${place}/" == "${target%/}/"* ]] && return 0
+    done
+    return 1
+}
+
+links_to_skip() {
+    local kind="${1}" root="${2}" folder="${3}" name="${4}" link target place
+    shift 4
+    while IFS= read -r -d '' link; do
+        if [ "${kind}" = "folder" ] && [[ "$(readlink "${link}")" != /* && "$(readlink -m "${link}")/" == "${root}/"* ]]; then
+            continue
+        fi
+        target=$(readlink -e "${link}")
+        place=$(readlink -e "$(dirname "${link}")")
+        if [ -z "${target}" ] || loops "${target}" "$@" "${place}"; then
+            echo "${name}${link#"${folder}"}"
+        elif [ "${kind}" != "secret" ] && reaches_secret "${target}"; then
+            echo "${name}${link#"${folder}"}"
+        elif [ -d "${target}" ]; then
+            links_to_skip "${kind}" "${root}" "${target}" "${name}${link#"${folder}"}" "$@" "${place}"
+        fi
+    done < <(find "${folder}" -type l -print0)
+}
+
+skip_links() {
+    local path pattern
+    while IFS= read -r path; do
+        echo "Not following ${path}, it is broken, a loop or leads to a secret"
+        pattern="${path//[][*?\\]/\\&}"
+        LINK_FILTERS+=("--exclude=${pattern}" "--filter=P ${pattern}")
+    done < <(links_to_skip "$@")
+}
+
 has_files() {
     [ -d "${1}" ] && [ -n "$(find "${1}" -mindepth 1 -print -quit)" ]
 }
@@ -310,7 +363,7 @@ mirror_folder() {
         fail "${source} is empty but ${target} is not"
         return 1
     fi
-    guarded_rsync "${target}" "${stamp_file}" -a --delete "${source}/"
+    guarded_rsync "${target}" "${stamp_file}" -a --delete "${@:4}" "${source}/"
 }
 
 ##################################################################
@@ -332,7 +385,9 @@ show_names() {
 
 mirror_group() {
     local name="${1}" target="${2}" stamp_file="${3}" path
-    local sources=() excludes=() secret status
+    local sources=() excludes=() secret status kind="plain"
+    contains "${name}" "${SECRET_GROUPS[@]}" && kind="secret"
+    LINK_FILTERS=()
     while IFS= read -r path; do
         [ -z "${path}" ] || excludes+=("--exclude=${path}")
     done <<< "${GROUP_EXCLUDES[${name}]}"
@@ -344,18 +399,17 @@ mirror_group() {
         done
     fi
     while IFS= read -r path; do
-        if [ -L "${HOME}/${path}" ]; then
-            echo "${path} is a link to $(readlink "${HOME}/${path}"), only the link is copied"
-        elif [ ! -e "${HOME}/${path}" ]; then
+        if [ ! -e "${HOME}/${path}" ]; then
             echo "${path} does not exist, skipping it"
             continue
         fi
+        skip_links "${kind}" "" "${HOME}/${path}" "/${path}"
         sources+=("${HOME}/./${path}")
     done <<< "${GROUP_PATHS[${name}]}"
     [ "${#sources[@]}" -gt 0 ] || return 2
 
     hide_names "${target}" || return 1
-    guarded_rsync "${target}" "${stamp_file}" -aR --no-specials --delete --delete-excluded "${excludes[@]}" "${sources[@]}"
+    guarded_rsync "${target}" "${stamp_file}" -aRL --no-specials --delete --delete-excluded "${LINK_FILTERS[@]}" "${excludes[@]}" "${sources[@]}"
     status=$?
     show_names "${target}" && return "${status}"
 }
@@ -364,7 +418,10 @@ mirror_group() {
 # Live folders -> backup partition
 ##################################################################
 sync_item() {
-    mirror_folder "${HOME}/${1}" "${LOCAL_ROOT}/${1}" "${LOCAL_ROOT}/.hoard/${1}"
+    local source
+    LINK_FILTERS=()
+    source=$(readlink -e "${HOME}/${1}") && skip_links folder "${source}" "${source}" ""
+    mirror_folder "${HOME}/${1}" "${LOCAL_ROOT}/${1}" "${LOCAL_ROOT}/.hoard/${1}" --copy-unsafe-links "${LINK_FILTERS[@]}"
 }
 
 config_item() {

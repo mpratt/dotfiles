@@ -307,7 +307,7 @@ check "keeps the copy of a removed group" [ -e "${local_root}/Home/app/_app/rc" 
 ln -s "${home}/.dotfiles" "${home}/.linked"
 echo .linked > "${groups}/linked"
 hoard config linked
-check "warns that only a link is copied" grep -q "\.linked is a link" "${world}/output"
+check "copies what a linked path points to" [ -f "${local_root}/Home/linked/_linked/script" ]
 for bad in /etc ../outside .config/../../outside '.app*' _app '!.app' ''; do
     printf '%s\n' "${bad}" > "${groups}/bad"
     refute "rejects a group with '${bad}'" hoard config bad
@@ -319,6 +319,61 @@ rm "${groups}/bad"
 echo .app > "${groups}/Documents"
 hoard config all
 refute "does not take over the name of a folder" [ -e "${local_root}/Home/Documents" ]
+
+echo "hoard links"
+new_world
+groups="${home}/.config/hoard/groups"
+site="${data}/Projects/acme/site"
+app="${local_root}/Home/app/_app"
+copy="${local_root}/Projects/acme/site"
+mkdir -p "${home}/.app/sub" "${home}/.ssh" "${home}/.dotfiles/theme" "${site}/deep"
+echo real > "${home}/.dotfiles/rc"
+echo real > "${home}/.dotfiles/theme/colors"
+echo key > "${home}/.ssh/id"
+ln -s id "${home}/.ssh/default"
+ln -s "${home}/.dotfiles/rc" "${home}/.app/rc"
+ln -s ../.dotfiles/rc "${home}/.app/relative"
+ln -s "${home}/.dotfiles/theme" "${home}/.app/theme"
+ln -s "${world}/nowhere" "${home}/.app/broken[1]"
+ln -s "${world}/nowhere" "${home}/.dotfiles/theme/broken"
+ln -s .. "${home}/.app/sub/loop"
+ln -s "${home}/.app" "${home}/.dotfiles/theme/back"
+ln -s "${home}/.ssh/id" "${home}/.app/key"
+ln -s "${home}" "${home}/.app/everything"
+echo .app > "${groups}/app"
+check "copies a group with every kind of link" hoard config app ssh
+check "says which links it left out" grep -q "/\.app/key" "${world}/output"
+check "stores the real file" [ "$(cat "${app}/rc")" = "real" ]
+check "stores the real file of a relative link" [ "$(cat "${app}/relative")" = "real" ]
+check "stores the real folder" [ -f "${app}/theme/colors" ]
+check "leaves no links in the copy" [ -z "$(find "${app}" -type l)" ]
+refute "does not follow loops" [ -e "${app}/sub/loop" ]
+refute "does not follow loops through another folder" [ -e "${app}/theme/back" ]
+refute "does not follow links to secrets" [ -e "${app}/key" ]
+refute "does not follow links to a folder that holds secrets" [ -e "${app}/everything" ]
+check "stores real files inside a secret group" [ ! -L "${local_root}/Secrets/ssh/_ssh/default" ]
+hoard config app
+check "copies nothing again when nothing changed" [ "$(grep -c "config app ok (.*), copied 0 files (0), deleted 0" "${world}/state/hoard/hoard.log")" -eq 1 ]
+rm "${home}/.dotfiles/rc"
+hoard config app
+check "keeps the last real file when its link breaks" [ "$(cat "${app}/rc")" = "real" ]
+echo outside > "${world}/outside"
+ln -s "${world}/outside" "${site}/linked"
+ln -s ../index "${site}/deep/inside"
+ln -s missing "${site}/pending"
+ln -s "${world}/nowhere" "${site}/broken"
+ln -s "${home}/.ssh/id" "${site}/key"
+check "syncs a folder with every kind of link" hoard sync Projects
+check "stores real files from outside the folder" [ ! -L "${copy}/linked" ]
+check "stores their contents" [ "$(cat "${copy}/linked")" = "outside" ]
+check "keeps links whose file is in the same folder" [ "$(readlink "${copy}/deep/inside")" = "../index" ]
+check "keeps unfinished links inside the folder" [ -L "${copy}/pending" ]
+refute "skips broken links to other places" [ -L "${copy}/broken" ]
+refute "keeps secrets out of folders" [ -L "${copy}/key" ]
+refute "keeps the contents of secrets out of folders" [ -e "${copy}/key" ]
+rm "${site}/index"
+check "still mirrors deletions next to broken links" hoard sync Projects
+refute "applied the deletion" [ -e "${copy}/index" ]
 
 echo "hoard visible names"
 new_world
