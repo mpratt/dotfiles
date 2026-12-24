@@ -184,6 +184,16 @@ check "accepts a cancelled choice" hoard retire --yes
 check "offers only the projects inside each client" [ "$(sort "${world}/offered")" = "$(printf '%s\n' 'acme/my shop' acme/site other/app)" ]
 check "removes nothing when cancelled" [ -e "${data}/Projects/acme/site/index" ]
 check "archives nothing when cancelled" [ -z "$(archives '*')" ]
+mkdir -p "${data}/Projects/acme/stores/"{one,two}/.git "${data}/Projects/acme/stores/plain" "${data}/Projects/acme/wrapper/only/.git"
+fake_command fzf "cat > '${world}/offered'; exit 130"
+hoard retire
+check "offers the projects inside a group" [ "$(grep -c '^acme/stores/\(one\|two\|plain\)$' "${world}/offered")" -eq 3 ]
+refute "does not offer the group itself" grep -qx "acme/stores" "${world}/offered"
+check "offers a project that holds a single repository" grep -qx "acme/wrapper" "${world}/offered"
+fake_command fzf 'grep "stores/plain"'
+hoard retire --yes
+check "files a grouped project under its client" [ -n "$(find "${local_root}/Archive/projects/acme" -name 'plain-*.tar.gz')" ]
+check "leaves the rest of the group" [ -d "${data}/Projects/acme/stores/one" ]
 fake_command fzf 'cat > /dev/null; exit 2'
 refute "fails when the finder fails" hoard retire --yes
 fake_command fzf 'grep "my shop"'

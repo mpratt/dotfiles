@@ -682,10 +682,21 @@ command_add() {
     save_archive "${source}" "$(destination "${source}" "${place}")" pack
 }
 
+list_projects() {
+    local folder repos
+    while IFS= read -r folder; do
+        repos=("${folder}"/*/.git)
+        if [ ! -e "${folder}/.git" ] && [ "${#repos[@]}" -gt 1 ]; then
+            find "${folder}" -mindepth 1 -maxdepth 1 -type d -not -name '[._]*'
+        else
+            echo "${folder}"
+        fi
+    done < <(find "${1}" -mindepth 2 -maxdepth 2 -type d -not -path "${1}/.*" -not -name '[._]*') | sort
+}
+
 choose_project() {
     command -v fzf > /dev/null || { fail "choosing a project needs fzf, or give its path"; return 2; }
-    find "${1}" -mindepth 2 -maxdepth 2 -type d -not -path "${1}/.*" -not -name '[._]*' -printf '%P\n' | sort \
-        | fzf --prompt "Retire project: "
+    list_projects "${1}" | cut -c "$((${#1} + 2))-" | fzf --prompt "Retire project: "
 }
 
 command_retire() {
